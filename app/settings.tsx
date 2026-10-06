@@ -3,10 +3,15 @@ import ToggleRow from "@/components/common/ToggleRow";
 import SettingsRow from "@/components/settings/Settingsrow";
 import UpgradeToProCard from "@/components/Upgradetoprocard";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { getNotifPrefrence, putNotifPreference } from "@/lib/api";
+import {
+  getNotifPrefrence,
+  putNotifPreference,
+  updatePreferences,
+} from "@/lib/api";
 import { NotificationPreferenceResponse } from "@/lib/schema";
 import { registerForPushNotificationsAsync } from "@/lib/usePushNotifications";
 import { clearVoicePreviewCache } from "@/lib/voice";
+import { usePreferencesStore } from "@/store/preference.store";
 
 import { useAuthStore } from "@/store/auth.store";
 import { reportError, reportInfo } from "@/store/error.store";
@@ -45,15 +50,7 @@ import {
 
 const { width, height } = Dimensions.get("window");
 const DESTRUCTIVE = "#FF5C5C";
-const MENU_ITEMS: { icon: keyof typeof Ionicons.glyphMap; label: string }[] = [
-  { icon: "logo-tiktok", label: "Connect TikTok" },
-  { icon: "notifications-outline", label: "Notifications" },
-  { icon: "shield-checkmark-outline", label: "Account & Security" },
-  { icon: "star-outline", label: "Billing & Subscriptions" },
-  { icon: "headset-outline", label: "Support" },
-  { icon: "document-text-outline", label: "Terms of Service" },
-  { icon: "globe-outline", label: "Language" },
-];
+
 const APP_VERSION = Constants.expoConfig?.version ?? "1.0.0";
 type SheetType =
   | "Connect TikTok"
@@ -66,20 +63,6 @@ type SheetType =
   | null;
 type ChangePasswordStep = "idle" | "otp" | "password" | "success";
 
-/* --------------------------------------------------------------------------
- * Generic serialized save queue.
- *
- * Mirrors the pattern used on MicScreen: every write for a given domain
- * (notifications, account/security, tiktok connect, ...) is funneled through
- * ONE promise chain so a debounced PATCH+GET pair can never race another one
- * for the SAME endpoint and silently clobber a change.
- *
- * Each settings domain gets its OWN useSaveQueue instance -> its own chain,
- * its own pending patch, and its own save function/endpoint. That's the
- * "room for later" bit: Account & Security and Connect TikTok each get their
- * own `useSaveQueue(...)` call (with their own save fn) when we build them,
- * completely independent of the notifications queue below.
- * ------------------------------------------------------------------------ */
 function useSaveQueue<T extends object>(
   saveFn: (patch: Partial<T>) => Promise<unknown>,
 ) {
@@ -416,9 +399,13 @@ export default function SettingsScreen() {
   const [selectedLanguage, setSelectedLanguage] = useState("English");
   const [isLoggingOut, setisLoggingOut] = useState(false);
   const [tiktokUsername, setTiktokUsername] = useState("");
-  const [connectedTikTokUsername, setConnectedTikTokUsername] = useState<
-    string | null
-  >(null);
+  const preferences = usePreferencesStore((state) => state.preferences);
+  const setPreferences = usePreferencesStore((state) => state.setPreferences);
+  const fetchPreferences = usePreferencesStore(
+    (state) => state.fetchPreferences,
+  );
+
+  const connectedTikTokUsername = preferences?.tiktok_username ?? null;
   const [isConnectingTikTok, setIsConnectingTikTok] = useState(false);
   const [changePasswordStep, setChangePasswordStep] =
     useState<ChangePasswordStep>("idle");
@@ -437,6 +424,7 @@ export default function SettingsScreen() {
   const forgotPassword = useAuthStore((state) => state.forgotPassword);
   const resetPassword = useAuthStore((state) => state.resetPassword);
   const user = useUserStore((state) => state.user);
+  const fetchuser = useUserStore((state) => state.fetchUser);
   const fullName =
     [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
     "Your account";
@@ -529,18 +517,33 @@ export default function SettingsScreen() {
       setIsChangingPassword(false);
     }
   };
-  const handleConnectTikTok = () => {
+  const handleConnectTikTok = async () => {
     if (!isTikTokUsernameValid || isConnectingTikTok) return;
 
     setIsConnectingTikTok(true);
-    setTimeout(() => {
-      setConnectedTikTokUsername(cleanTikTokUsername);
+
+    try {
+      const updatedPreferences = await updatePreferences({
+        ...(preferences ?? {}),
+        tiktok_username: cleanTikTokUsername,
+      });
+
+      setPreferences(updatedPreferences);
       setTiktokUsername(cleanTikTokUsername);
+
+      reportInfo(`Connected to @${cleanTikTokUsername}`);
+    } catch (error) {
+      reportError(
+        error instanceof Error
+          ? error.message
+          : "Unable to connect your TikTok account.",
+      );
+    } finally {
+      fetchuser(true);
       setIsConnectingTikTok(false);
-    }, 500);
-    // TODO: when the real TikTok-connect endpoint lands, give this its own
-    // useSaveQueue<...>(saveTikTokConnection) instead of the setTimeout above.
+    }
   };
+
   const handleLogout = () =>
     Alert.alert("Log Out", "Are you sure you want to log out?", [
       { text: "Cancel", style: "cancel" },
@@ -650,6 +653,48 @@ export default function SettingsScreen() {
     },
     [isRegisteringPush, notifSave],
   );
+
+  const MENU_ITEMS: {
+    icon: keyof typeof Ionicons.glyphMap;
+    label: string;
+    onPress: () => void;
+  }[] = [
+    {
+      icon: "logo-tiktok",
+      label: "Connect TikTok",
+      onPress: () => openSheet("Connect TikTok"),
+    },
+    {
+      icon: "notifications-outline",
+      label: "Notifications",
+      onPress: () => openSheet("Notifications"),
+    },
+    {
+      icon: "shield-checkmark-outline",
+      label: "Account & Security",
+      onPress: () => openSheet("Account & Security"),
+    },
+    {
+      icon: "star-outline",
+      label: "Billing & Subscriptions",
+      onPress: () => openSheet("Billing & Subscriptions"),
+    },
+    {
+      icon: "headset-outline",
+      label: "Support",
+      onPress: () => openSheet("Support"),
+    },
+    {
+      icon: "document-text-outline",
+      label: "Terms of Service",
+      onPress: () => router.push("/legal"),
+    },
+    {
+      icon: "globe-outline",
+      label: "Language",
+      onPress: () => openSheet("Language"),
+    },
+  ];
 
   return (
     <SafeAreaView
@@ -857,7 +902,7 @@ export default function SettingsScreen() {
               key={item.label}
               icon={item.icon}
               label={item.label}
-              onPress={() => openSheet(item.label as SheetType)}
+              onPress={item.onPress}
             />
           ))}
         </Animated.View>
@@ -920,12 +965,7 @@ export default function SettingsScreen() {
             },
           ]}
         >
-          <View
-            style={[
-              styles.tiktokConnectIcon,
-              { backgroundColor: theme.surface },
-            ]}
-          >
+          <View style={[styles.tiktokConnectIcon]}>
             <Ionicons name="logo-tiktok" size={24} color={theme.onSurface} />
           </View>
           <Text style={[styles.tiktokConnectTitle, { color: theme.onSurface }]}>
@@ -1672,74 +1712,6 @@ export default function SettingsScreen() {
             ]}
           >
             support@echostream.ai
-          </Text>
-        </View>
-      </BottomSheet>
-      <BottomSheet
-        visible={activeSheet === "Terms of Service"}
-        title="Terms of Service"
-        icon="document-text-outline"
-        onClose={closeSheet}
-        maxHeight={0.88}
-      >
-        <View style={styles.termsContainer}>
-          <Text
-            style={[styles.termsUpdated, { color: theme.onSurfaceVariant }]}
-          >
-            Last updated: August 2026
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            1. Acceptance of Terms
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            By using EchoStream AI, you agree to these Terms of Service. If you
-            do not agree with these terms, please do not use the service.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            2. Use of the Service
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            EchoStream AI provides tools for processing, transforming, and
-            generating audio content. You are responsible for how you use the
-            generated content and the service.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            3. Your Account
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            You are responsible for maintaining the security of your account
-            credentials and for activities performed through your account.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            4. Prohibited Use
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            You may not use EchoStream AI for unlawful, abusive, fraudulent, or
-            harmful activities. You must comply with applicable laws when using
-            the service.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            5. Subscriptions
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            Paid subscriptions may provide additional features, usage limits,
-            and capabilities. Subscription terms and pricing may change from
-            time to time.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            6. Changes to These Terms
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            We may update these terms when necessary. Continued use of
-            EchoStream AI after changes take effect means you accept the updated
-            terms.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            7. Contact
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            If you have questions about these Terms of Service, please contact
-            our support team.
           </Text>
         </View>
       </BottomSheet>

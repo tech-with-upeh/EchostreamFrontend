@@ -295,6 +295,18 @@ export function getLiveStatus() {
   return request<LiveStatus>("/v1/live/status");
 }
 
+export function startLive() {
+  return request<LiveStatus & { message?: string }>("/v1/live/start", {
+    method: "POST",
+  });
+}
+
+export function stopLive() {
+  return request<{ message: string; status: string }>("/v1/live/stop", {
+    method: "POST",
+  });
+}
+
 //PREFRENCES
 export function getPreferences() {
   return request<Preferences>("/v1/preferences");
@@ -460,16 +472,21 @@ export function putNotifPreference(
   });
 }
 
-
+// Help Center Chat
 export function createHelpConversation(title?: string | null) {
-  return request<import("@/lib/schema").HelpConversation>("/help/chat/conversations", {
-    method: "POST",
-    body: JSON.stringify({ title: title ?? null }),
-  });
+  return request<import("@/lib/schema").HelpConversation>(
+    "/help/chat/conversations",
+    {
+      method: "POST",
+      body: JSON.stringify({ title: title ?? null }),
+    },
+  );
 }
 
 export function listHelpConversations() {
-  return request<import("@/lib/schema").HelpConversation[]>("/help/chat/conversations");
+  return request<import("@/lib/schema").HelpConversation[]>(
+    "/help/chat/conversations",
+  );
 }
 
 export function getHelpConversation(id: string) {
@@ -493,4 +510,59 @@ export function closeHelpConversation(id: string) {
     `/help/chat/conversations/${encodeURIComponent(id)}/close`,
     { method: "POST" },
   );
+}
+
+// Help Center Articles
+export type HelpCategory = {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  icon: string | null;
+  sort_order: number;
+  article_count: number;
+};
+
+export type HelpArticleSummary = {
+  id: number;
+  slug: string;
+  title: string;
+  excerpt: string | null;
+  icon: string | null;
+  category_slug: string;
+  category_title: string;
+  is_featured: boolean;
+};
+
+export function listHelpCategories() {
+  return request<HelpCategory[]>("/help/categories");
+}
+
+export function listFeaturedHelpArticles() {
+  return request<HelpArticleSummary[]>("/help/featured");
+}
+
+export function listHelpArticles() {
+  return request<HelpArticleSummary[]>("/help/articles");
+}
+
+export type HelpArticle = {
+  id: number;
+  slug: string;
+  title: string;
+  excerpt: string | null;
+  content: string;
+  icon: string | null;
+  category_slug: string;
+  category_title: string;
+  is_featured: boolean;
+};
+
+export function getHelpArticle(slug: string) {
+  return request<HelpArticle>(`/help/articles/${encodeURIComponent(slug)}`);
+}
+
+//Legal
+export function getLegal() {
+  return request<string>("/privacy-policy");
 }

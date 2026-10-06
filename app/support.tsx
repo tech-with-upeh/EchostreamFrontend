@@ -1,10 +1,11 @@
 import GamerTTSMascot from "@/components/common/Mascot";
 import { useAppTheme } from "@/hooks/use-theme-color";
+import { listHelpConversations } from "@/lib/api";
 import { useUserStore } from "@/store/user.store";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { useRouter } from "expo-router";
-import React, { useMemo } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import React, { useCallback, useState } from "react";
 import {
   Dimensions,
   Pressable,
@@ -27,27 +28,6 @@ type Chat = {
   status: ChatStatus;
   date: string;
 };
-
-const MOCK_CHATS: Chat[] = [
-  {
-    id: "1",
-    title: "Enquiry for Live Runtime",
-    status: "active",
-    date: "Today",
-  },
-  {
-    id: "2",
-    title: "Deleted Preferences",
-    status: "closed",
-    date: "Sep 28, 2026",
-  },
-  {
-    id: "3",
-    title: "Voice cloning question",
-    status: "closed",
-    date: "Sep 21, 2026",
-  },
-];
 
 function getStatusConfig(status: ChatStatus) {
   switch (status) {
@@ -72,18 +52,89 @@ function getStatusConfig(status: ChatStatus) {
   }
 }
 
+function formatChatDate(value: string | null | undefined) {
+  if (!value) {
+    return "";
+  }
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+
+  const now = new Date();
+
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  if (isToday) {
+    return "Today";
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+
+  if (isYesterday) {
+    return "Yesterday";
+  }
+
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export default function HelpCenterChatsScreen() {
   const router = useRouter();
   const { theme, isDark } = useAppTheme();
   const user = useUserStore((state) => state.user);
 
-  /*
-   * UI-only for now.
-   *
-   * When the backend is connected, replace this with the user's
-   * actual support conversations.
-   */
-  const chats = useMemo(() => MOCK_CHATS, []);
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadChats = useCallback(async () => {
+    try {
+      setLoading(true);
+
+      const conversations = await listHelpConversations();
+
+      setChats(
+        conversations.map((conversation) => ({
+          id: conversation.id,
+          title: conversation.title?.trim() || "EchoStream Support",
+          status:
+            conversation.status === "closed"
+              ? "closed"
+              : conversation.status === "active"
+                ? "active"
+                : "waiting",
+          date: formatChatDate(
+            conversation.last_message_at ?? conversation.updated_at,
+          ),
+        })),
+      );
+    } catch (error) {
+      console.error("Failed to load help conversations:", error);
+      setChats([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadChats();
+    }, [loadChats]),
+  );
 
   const hasChats = chats.length > 0;
 
@@ -112,7 +163,6 @@ export default function HelpCenterChatsScreen() {
     >
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
-      {/* Ambient background */}
       <LinearGradient
         pointerEvents="none"
         colors={[`${theme.primary}10`, "transparent", "transparent"]}
@@ -182,61 +232,57 @@ export default function HelpCenterChatsScreen() {
 
         {/* New message CTA */}
         <Animated.View entering={FadeInUp.duration(500).delay(180)}>
-          <View>
-            <Pressable
-              onPress={openNewChat}
-              style={({ pressed }) => [
-                styles.newMessageButton,
-                {
-                  backgroundColor: theme.primary,
-                  shadowColor: theme.primary,
-                  transform: [
-                    {
-                      scale: pressed ? 0.985 : 1,
-                    },
-                  ],
-                },
-              ]}
-            >
-              <View style={styles.newMessageIcon}>
-                <Ionicons
-                  name="chatbubble-ellipses-outline"
-                  size={21}
-                  color={theme.surface}
-                />
-              </View>
-
-              <View style={styles.newMessageContent}>
-                <Text
-                  style={[
-                    styles.newMessageTitle,
-                    {
-                      color: theme.buttonText,
-                    },
-                  ]}
-                >
-                  Send a new message
-                </Text>
-
-                <Text
-                  style={[
-                    styles.newMessageSubtitle,
-                    {
-                      color: `${theme.buttonText}B8`,
-                    },
-                  ]}
-                >
-                  Start a conversation with support
-                </Text>
-              </View>
-
+          <Pressable
+            onPress={openNewChat}
+            style={({ pressed }) => [
+              styles.newMessageButton,
+              {
+                backgroundColor: theme.primary,
+                boxShadow: isDark
+                  ? "0px 0px 18px #0000004d"
+                  : "0px 0px 18px #8681814d",
+                transform: [
+                  {
+                    scale: pressed ? 0.985 : 1,
+                  },
+                ],
+              },
+            ]}
+          >
+            <View style={styles.newMessageIcon}>
               <Ionicons
-                name="arrow-forward"
+                name="chatbubble-ellipses-outline"
                 size={21}
-                color={theme.buttonText}
+                color={theme.surface}
               />
-            </Pressable>
-          </View>
+            </View>
+
+            <View style={styles.newMessageContent}>
+              <Text
+                style={[
+                  styles.newMessageTitle,
+                  {
+                    color: theme.buttonText,
+                  },
+                ]}
+              >
+                Send a new message
+              </Text>
+
+              <Text
+                style={[
+                  styles.newMessageSubtitle,
+                  {
+                    color: `${theme.buttonText}B8`,
+                  },
+                ]}
+              >
+                Start a conversation with support
+              </Text>
+            </View>
+
+            <Ionicons name="arrow-forward" size={21} color={theme.buttonText} />
+          </Pressable>
         </Animated.View>
 
         {/* Chats */}
@@ -268,7 +314,36 @@ export default function HelpCenterChatsScreen() {
               )}
             </View>
 
-            {hasChats ? (
+            {loading ? (
+              <View
+                style={[
+                  styles.loadingState,
+                  {
+                    backgroundColor: theme.surfaceVariant,
+                    boxShadow: isDark
+                      ? "0px 0px 18px #0000004d"
+                      : "0px 0px 18px #8681814d",
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="chatbubbles-outline"
+                  size={24}
+                  color={theme.onSurfaceVariant}
+                />
+
+                <Text
+                  style={[
+                    styles.loadingText,
+                    {
+                      color: theme.onSurfaceVariant,
+                    },
+                  ]}
+                >
+                  Loading conversations...
+                </Text>
+              </View>
+            ) : hasChats ? (
               <View style={styles.chatList}>
                 {chats.map((chat, index) => {
                   const status = getStatusConfig(chat.status);
@@ -278,98 +353,100 @@ export default function HelpCenterChatsScreen() {
                       key={chat.id}
                       entering={FadeInUp.duration(400).delay(320 + index * 70)}
                     >
-                      <View>
-                        <Pressable
-                          onPress={() => openChat(chat)}
-                          style={({ pressed }) => [
-                            styles.chatCard,
-                            {
-                              backgroundColor: theme.surfaceVariant,
-                              borderColor: `${theme.onSurface}08`,
-                              opacity: pressed ? 0.75 : 1,
-                            },
-                          ]}
-                        >
-                          <View style={styles.chatCardContent}>
-                            {/* Chat title + status */}
-                            <View style={styles.chatTopRow}>
-                              <Text
-                                numberOfLines={1}
-                                style={[
-                                  styles.chatTitle,
-                                  {
-                                    color: theme.onSurface,
-                                  },
-                                ]}
-                              >
-                                {chat.title}
-                              </Text>
-
-                              <View
-                                style={[
-                                  styles.statusPill,
-                                  {
-                                    backgroundColor: `${status.color}14`,
-                                  },
-                                ]}
-                              >
-                                <View
-                                  style={[
-                                    styles.statusDot,
-                                    {
-                                      backgroundColor: status.color,
-                                    },
-                                  ]}
-                                />
-
-                                <Text
-                                  style={[
-                                    styles.statusText,
-                                    {
-                                      color: status.color,
-                                    },
-                                  ]}
-                                >
-                                  {status.label}
-                                </Text>
-                              </View>
-                            </View>
-
-                            {/* Date */}
+                      <Pressable
+                        onPress={() => openChat(chat)}
+                        style={({ pressed }) => [
+                          styles.chatCard,
+                          {
+                            backgroundColor: theme.surfaceVariant,
+                            boxShadow: isDark
+                              ? "0px 0px 18px #0000004d"
+                              : "0px 0px 18px #8681814d",
+                            opacity: pressed ? 0.75 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={styles.chatCardContent}>
+                          <View style={styles.chatTopRow}>
                             <Text
+                              numberOfLines={1}
                               style={[
-                                styles.chatDate,
+                                styles.chatTitle,
                                 {
-                                  color: theme.onSurfaceVariant,
+                                  color: theme.onSurface,
                                 },
                               ]}
                             >
-                              {chat.date}
+                              {chat.title}
                             </Text>
+
+                            <View
+                              style={[
+                                styles.statusPill,
+                                {
+                                  backgroundColor: `${status.color}14`,
+                                },
+                              ]}
+                            >
+                              <View style={[styles.statusDot]}>
+                                <Ionicons
+                                  name={
+                                    status.label === "Closed"
+                                      ? "checkmark-circle-outline"
+                                      : "sync-circle-outline"
+                                  }
+                                  size={15}
+                                  color={status.color}
+                                />
+                              </View>
+
+                              <Text
+                                style={[
+                                  styles.statusText,
+                                  {
+                                    color: status.color,
+                                  },
+                                ]}
+                              >
+                                {status.label}
+                              </Text>
+                            </View>
                           </View>
 
-                          <View style={styles.chatChevron}>
-                            <Ionicons
-                              name="chevron-forward"
-                              size={19}
-                              color={theme.onSurfaceVariant}
-                            />
-                          </View>
-                        </Pressable>
-                      </View>
+                          <Text
+                            style={[
+                              styles.chatDate,
+                              {
+                                color: theme.onSurfaceVariant,
+                              },
+                            ]}
+                          >
+                            {chat.date}
+                          </Text>
+                        </View>
+
+                        <View style={styles.chatChevron}>
+                          <Ionicons
+                            name="chevron-forward"
+                            size={19}
+                            color={theme.onSurfaceVariant}
+                          />
+                        </View>
+                      </Pressable>
                     </Animated.View>
                   );
                 })}
               </View>
             ) : (
-              /* Empty state */
               <Animated.View entering={FadeInUp.duration(500).delay(320)}>
                 <View
                   style={[
                     styles.emptyState,
                     {
                       backgroundColor: theme.surfaceVariant,
-                      borderColor: `${theme.onSurface}08`,
+                      boxShadow: isDark
+                        ? "0px 0px 18px #0000004d"
+                        : "0px 0px 18px #8681814d",
                     },
                   ]}
                 >
@@ -528,20 +605,12 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     flexDirection: "row",
     alignItems: "center",
-    shadowOffset: {
-      width: 0,
-      height: 8,
-    },
-    shadowOpacity: 0.18,
-    shadowRadius: 18,
-    elevation: 5,
   },
 
   newMessageIcon: {
     width: 46,
     height: 46,
     borderRadius: 15,
-
     alignItems: "center",
     justifyContent: "center",
     marginRight: 12,
@@ -592,7 +661,6 @@ const styles = StyleSheet.create({
   chatCard: {
     minHeight: 82,
     borderRadius: 20,
-    borderWidth: 1,
     paddingHorizontal: 16,
     paddingVertical: 14,
     flexDirection: "row",
@@ -627,8 +695,6 @@ const styles = StyleSheet.create({
   },
 
   statusDot: {
-    width: 6,
-    height: 6,
     borderRadius: 3,
     marginRight: 5,
   },
@@ -650,9 +716,21 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
 
+  loadingState: {
+    minHeight: 120,
+    borderRadius: 24,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  loadingText: {
+    fontSize: 13,
+    fontWeight: "500",
+    marginTop: 10,
+  },
+
   emptyState: {
     borderRadius: 24,
-    borderWidth: 1,
     minHeight: 270,
     paddingHorizontal: 24,
     paddingVertical: 30,

@@ -114,7 +114,7 @@ export default function RootLayout() {
   useEffect(() => {
     GoogleSignin.configure({
       webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-      offlineAccess: false,
+      offlineAccess: true,
     });
   }, []);
 
@@ -139,7 +139,6 @@ export default function RootLayout() {
         <Stack.Screen name="(auth)" options={{ headerShown: false }} />
         <Stack.Screen name="(dashboard)" options={{ headerShown: false }} />
         <Stack.Screen name="pricing" options={{ headerShown: false }} />
-        <Stack.Screen name="preferences" options={{ headerShown: false }} />
         <Stack.Screen name="voices" options={{ headerShown: false }} />
         <Stack.Screen name="settings" options={{ headerShown: false }} />
         <Stack.Screen name="voice-select" options={{ headerShown: false }} />
@@ -147,8 +146,21 @@ export default function RootLayout() {
         <Stack.Screen name="verify-otp" options={{ headerShown: false }} />
         <Stack.Screen name="voice-samples" options={{ headerShown: false }} />
         <Stack.Screen name="help" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="help-center/article/[slug]"
+          options={{ headerShown: false }}
+        />
+        <Stack.Screen
+          name="help-center/category/[slug]"
+          options={{ headerShown: false }}
+        />
         <Stack.Screen name="livechat" options={{ headerShown: false }} />
         <Stack.Screen name="support" options={{ headerShown: false }} />
+        <Stack.Screen name="legal" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="stream"
+          options={{ headerShown: false, gestureEnabled: false }}
+        />
       </Stack>
       {/* <ErrorOverlay /> */}
     </>

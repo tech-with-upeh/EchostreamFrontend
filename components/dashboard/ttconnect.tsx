@@ -1,4 +1,5 @@
 import { useAppTheme } from "@/hooks/use-theme-color";
+import { updatePreferences } from "@/lib/api";
 import { usePreferencesStore } from "@/store/preference.store";
 import { useUserStore } from "@/store/user.store";
 import { FontAwesome5, Ionicons } from "@expo/vector-icons";
@@ -38,18 +39,32 @@ export default function TikTokConnectForm({
   const buttonWidth = isTablet
     ? Math.min(width * 0.55, 420)
     : Math.min(width - 40, 360);
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!isValid || submitting) return;
+
     setSubmitting(true);
-    setTimeout(() => {
-      setSubmitting(false);
+
+    try {
+      const updatedPreferences = await updatePreferences({
+        ...(preferences ?? {}),
+        tiktok_username: clean,
+      });
+
+      setPreferences(updatedPreferences);
+
       onConnected(clean);
-    }, 500);
+    } catch (error) {
+      console.error("Failed to connect TikTok:", error);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const user = useUserStore((state) => state.user);
   const { isDark } = useAppTheme();
+
   const preferences = usePreferencesStore((state) => state.preferences);
+  const setPreferences = usePreferencesStore((state) => state.setPreferences);
   return (
     <View
       style={[

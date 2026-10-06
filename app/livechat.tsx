@@ -1,10 +1,11 @@
 import GamerTTSMascot from "@/components/common/Mascot";
 import { useAppTheme } from "@/hooks/use-theme-color";
 import {
+  ApiError,
+  closeHelpConversation,
   createHelpConversation,
   getHelpConversation,
   sendHelpMessage,
-  ApiError,
 } from "@/lib/api";
 import type { HelpMessage } from "@/lib/schema";
 import { useUserStore } from "@/store/user.store";
@@ -14,6 +15,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Dimensions,
   Image,
   KeyboardAvoidingView,
@@ -24,7 +26,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  View,
+  View
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -54,6 +56,9 @@ export default function HelpChatScreen() {
   const [error, setError] = useState<string | null>(null);
   const [rateLimited, setRateLimited] = useState(false);
   const [needsHumanSupport, setNeedsHumanSupport] = useState(false);
+  const [conversationStatus, setConversationStatus] = useState<
+    "active" | "closed"
+  >("active");
 
   const loadConversation = useCallback(async () => {
     setLoading(true);
@@ -89,6 +94,78 @@ export default function HelpChatScreen() {
       scrollRef.current?.scrollToEnd({ animated: true });
     });
   }, [messages, sending]);
+
+  const closeConversation = useCallback(async () => {
+    if (!conversationId || conversationStatus === "closed") {
+      router.back();
+      return;
+    }
+
+    setError(null);
+
+    try {
+      const conversation = await closeHelpConversation(conversationId);
+
+      setConversationStatus(conversation.status);
+      router.back();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Unable to close this conversation.",
+      );
+    }
+  }, [conversationId, conversationStatus, router]);
+
+  const confirmCloseConversation = useCallback(() => {
+    if (conversationStatus === "closed") {
+      router.back();
+      return;
+    }
+
+    Alert.alert(
+      "Close conversation?",
+      "You can still view this conversation later, but you won't be able to send new messages.",
+      [
+        {
+          text: "Keep open",
+          style: "cancel",
+        },
+        {
+          text: "Close conversation",
+          style: "destructive",
+          onPress: () => {
+            void closeConversation();
+          },
+        },
+      ],
+    );
+  }, [conversationStatus, closeConversation, router]);
+
+  const handleBack = useCallback(() => {
+    if (conversationStatus === "closed") {
+      router.back();
+      return;
+    }
+
+    Alert.alert(
+      "Leave conversation?",
+      "Would you like to close this conversation before leaving?",
+      [
+        {
+          text: "Keep open",
+          style: "cancel",
+        },
+        {
+          text: "Close conversation",
+          style: "destructive",
+          onPress: () => {
+            void closeConversation();
+          },
+        },
+      ],
+    );
+  }, [conversationStatus, closeConversation, router]);
 
   const sendMessage = async () => {
     const content = input.trim();
@@ -148,7 +225,7 @@ export default function HelpChatScreen() {
       />
 
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Pressable onPress={handleBack} style={styles.backButton}>
           <Ionicons name="chevron-back" size={21} color={theme.onSurface} />
         </Pressable>
 
@@ -159,14 +236,25 @@ export default function HelpChatScreen() {
             EchoStream Assistant
           </Text>
           <Text
-            style={[
-              styles.headerSubtitle,
-              { color: theme.onSurfaceVariant },
-            ]}
+            style={[styles.headerSubtitle, { color: theme.onSurfaceVariant }]}
           >
             AI Help Center
           </Text>
         </View>
+
+        <Pressable
+          onPress={confirmCloseConversation}
+          disabled={conversationStatus === "closed"}
+          style={({ pressed }) => [
+            styles.backButton,
+            {
+              opacity:
+                conversationStatus === "closed" ? 0.35 : pressed ? 0.6 : 1,
+            },
+          ]}
+        >
+          <Ionicons name="trash-outline" size={22} color={theme.onSurface} />
+        </Pressable>
       </View>
 
       <KeyboardAvoidingView
@@ -184,10 +272,7 @@ export default function HelpChatScreen() {
             <View style={styles.centerState}>
               <ActivityIndicator color={theme.primary} />
               <Text
-                style={[
-                  styles.stateText,
-                  { color: theme.onSurfaceVariant },
-                ]}
+                style={[styles.stateText, { color: theme.onSurfaceVariant }]}
               >
                 Opening your conversation…
               </Text>
@@ -199,10 +284,7 @@ export default function HelpChatScreen() {
                 How can I help?
               </Text>
               <Text
-                style={[
-                  styles.welcomeText,
-                  { color: theme.onSurfaceVariant },
-                ]}
+                style={[styles.welcomeText, { color: theme.onSurfaceVariant }]}
               >
                 Ask about EchoStream setup, voices, alerts, live runtime,
                 billing, or troubleshooting.
@@ -230,18 +312,14 @@ export default function HelpChatScreen() {
                           ? theme.primary
                           : theme.surfaceVariant,
                       },
-                      isUser
-                        ? styles.userBubble
-                        : styles.assistantBubble,
+                      isUser ? styles.userBubble : styles.assistantBubble,
                     ]}
                   >
                     <Text
                       style={[
                         styles.messageText,
                         {
-                          color: isUser
-                            ? theme.buttonText
-                            : theme.onSurface,
+                          color: isUser ? theme.buttonText : theme.onSurface,
                         },
                       ]}
                     >
@@ -299,10 +377,7 @@ export default function HelpChatScreen() {
               >
                 <ActivityIndicator size="small" color={theme.primary} />
                 <Text
-                  style={[
-                    styles.typingText,
-                    { color: theme.onSurfaceVariant },
-                  ]}
+                  style={[styles.typingText, { color: theme.onSurfaceVariant }]}
                 >
                   Thinking…
                 </Text>
@@ -326,10 +401,7 @@ export default function HelpChatScreen() {
                 color={theme.primary}
               />
               <Text
-                style={[
-                  styles.handoffText,
-                  { color: theme.onSurfaceVariant },
-                ]}
+                style={[styles.handoffText, { color: theme.onSurfaceVariant }]}
               >
                 This question needs human support. Please contact EchoStream
                 support for further help.
@@ -339,11 +411,7 @@ export default function HelpChatScreen() {
 
           {(error || rateLimited) && (
             <View style={styles.errorBox}>
-              <Ionicons
-                name="alert-circle-outline"
-                size={18}
-                color="#EF4444"
-              />
+              <Ionicons name="alert-circle-outline" size={18} color="#EF4444" />
               <Text style={styles.errorText}>
                 {rateLimited
                   ? "You're sending messages too quickly. Please wait a moment."
@@ -354,16 +422,10 @@ export default function HelpChatScreen() {
         </ScrollView>
 
         <View
-          style={[
-            styles.composerArea,
-            { backgroundColor: theme.background },
-          ]}
+          style={[styles.composerArea, { backgroundColor: theme.background }]}
         >
           <View
-            style={[
-              styles.composer,
-              { backgroundColor: theme.surfaceVariant },
-            ]}
+            style={[styles.composer, { backgroundColor: theme.surfaceVariant }]}
           >
             <TextInput
               value={input}
@@ -395,18 +457,13 @@ export default function HelpChatScreen() {
               ]}
             >
               {sending ? (
-                <ActivityIndicator
-                  size="small"
-                  color={theme.buttonText}
-                />
+                <ActivityIndicator size="small" color={theme.buttonText} />
               ) : (
                 <Ionicons
                   name="arrow-up"
                   size={18}
                   color={
-                    input.trim()
-                      ? theme.buttonText
-                      : theme.onSurfaceVariant
+                    input.trim() ? theme.buttonText : theme.onSurfaceVariant
                   }
                 />
               )}

@@ -13,6 +13,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Dimensions,
   Image,
   Pressable,
@@ -49,10 +50,8 @@ const toAllowedArray = (u: AllowedUsersState): AllowedUserType[] => {
 };
 
 // Placeholder the backend swaps for the comment text. Change if yours differs.
-const COMMENT_TOKEN = "{comment}";
-const DEFAULT_COMMENT_TEMPLATE = "{user} said {comment}";
-const buildTemplate = (enabled: boolean, prefix: string) =>
-  enabled && prefix.trim() ? `${prefix.trim()}` : COMMENT_TOKEN;
+const COMMENT_TOKEN = "";
+const DEFAULT_COMMENT_TEMPLATE = "{{user}} said {{comment}}";
 
 const parseWords = (s: string) =>
   s
@@ -166,7 +165,7 @@ export default function MicScreen() {
               ? {
                   tts_provider: "fish",
                   fish_voice_id: clonedVoice.id,
-                  fish_model: "s2-pro",
+                  fish_model: "s2.1-pro-free",
                   voice: clonedVoice.name,
                 }
               : { tts_provider: "edge", voice: FALLBACK_EDGE_VOICE },
@@ -515,16 +514,21 @@ export default function MicScreen() {
                           Cloned voice
                         </Text>
                       </View>
-                      <Switch
-                        value={useClonedVoice}
-                        onValueChange={handleToggleClonedVoice}
-                        disabled={switchingVoice}
-                        trackColor={{
-                          false: theme.outline,
-                          true: theme.primary,
-                        }}
-                        thumbColor="#fff"
-                      />
+
+                      {switchingVoice ? (
+                        <ActivityIndicator />
+                      ) : (
+                        <Switch
+                          value={useClonedVoice}
+                          onValueChange={handleToggleClonedVoice}
+                          disabled={switchingVoice}
+                          trackColor={{
+                            false: theme.outline,
+                            true: theme.primary,
+                          }}
+                          thumbColor="#fff"
+                        />
+                      )}
                     </View>
                     <View
                       style={[
@@ -748,6 +752,8 @@ export default function MicScreen() {
             subtitle="Comments containing these are ignored"
             value={blockedWordsEnabled}
             onValueChange={onBlockedEnabled}
+            isPremium={!isPro ? true : false}
+            disabled={!isPro ? true : false}
           />
           {blockedWordsEnabled && (
             <TextInput
@@ -767,7 +773,7 @@ export default function MicScreen() {
               ]}
             />
           )}
-          <View style={[styles.divider, { backgroundColor: theme.outline }]} />
+          {/* <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <Pressable
             onPress={() => router.push("/muted-users" as any)}
             style={styles.manageRow}
@@ -780,7 +786,7 @@ export default function MicScreen() {
               size={16}
               color={theme.onSurfaceVariant}
             />
-          </Pressable>
+          </Pressable> */}
         </Animated.View>
 
         {/* Spam protection */}
@@ -805,6 +811,8 @@ export default function MicScreen() {
             label="Enable Spam Protection"
             value={spamProtection}
             onValueChange={onSpamProtection}
+            isPremium={!isPro ? true : false}
+            disabled={!isPro ? true : false}
             bold
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />

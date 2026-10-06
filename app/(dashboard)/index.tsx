@@ -2,7 +2,7 @@ import { Skeleton } from "@/components/common/Skeleton";
 import TikTokConnectForm from "@/components/dashboard/ttconnect";
 import VoiceCard, { Voice } from "@/components/voices/VoiceCard";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { updatePreferences } from "@/lib/api";
+import { startLive, updatePreferences } from "@/lib/api";
 import { deriveVoiceInfo } from "@/lib/helpers";
 import type { EdgeVoice, FishVoice } from "@/lib/schema";
 import { reportError } from "@/store/error.store";
@@ -102,17 +102,18 @@ export default function HomeScreen() {
   const loadingUser = useUserStore((state) => state.isLoading);
   const [isActive, setIsActive] = useState(false);
   const [favorited, setFavorited] = useState<Record<string, boolean>>({});
-  const [tiktokUsername, setTiktokUsername] = useState<string | null>(null);
+
   const Livestatus = useLiveStatusStore((state) => state.status);
   const loadingLiveStatus = useLiveStatusStore((state) => state.isLoading);
   const fetchLiveStatus = useLiveStatusStore((state) => state.fetchLiveStatus);
   const [playingId, setPlayingId] = useState<string | null>(null);
-  const hasConnectedTikTok = !!tiktokUsername;
+
   const toggleFavorite = (id: string) =>
     setFavorited((f) => ({ ...f, [id]: !f[id] }));
 
   const preferences = usePreferencesStore((state) => state.preferences);
-
+  const tiktokUsername = preferences?.tiktok_username ?? null;
+  const hasConnectedTikTok = !!tiktokUsername;
   const canUseFish = user?.plan === "essential" || user?.plan === "pro";
 
   const fetchPreferences = usePreferencesStore(
@@ -190,7 +191,7 @@ export default function HomeScreen() {
         ? {
             tts_provider: "fish" as const,
             fish_voice_id: (dv.raw as FishVoice).id,
-            fish_model: "s2-pro" as const,
+            fish_model: "s2.1-pro-free" as const,
             voice: dv.voice.name,
           }
         : {
@@ -362,10 +363,17 @@ export default function HomeScreen() {
             layout={Layout.springify()}
             style={styles.waveSection}
           >
-            <SoundWave active={isActive} theme={theme} />
             <StartButton
               isActive={isActive}
-              onToggle={() => setIsActive((v) => !v)}
+              onToggle={async () => {
+                try {
+                  await startLive();
+                } catch (err) {
+                  reportError("Failed to start live session: " + err);
+                  return;
+                }
+                router.push("/stream");
+              }}
               theme={theme}
             />
             <Text
@@ -391,7 +399,12 @@ export default function HomeScreen() {
             layout={Layout.springify()}
             style={styles.connectSection}
           >
-            <TikTokConnectForm onConnected={setTiktokUsername} theme={theme} />
+            <TikTokConnectForm
+              onConnected={() => {
+                void fetchPreferences(true);
+              }}
+              theme={theme}
+            />
           </Animated.View>
         )}
 
@@ -474,7 +487,7 @@ export default function HomeScreen() {
               title="Preferences"
               subtitle={`Speed ${preferences?.speed} · ${preferences?.pitch} · ${deriveVoiceInfo(preferences?.voice || "").language}`}
               actionLabel="Edit"
-              onPress={() => router.push("/prefrences")}
+              onPress={() => router.push("/(dashboard)/tts")}
               theme={theme}
             />
           </Animated.View>
@@ -571,6 +584,7 @@ function FeatureCard({
   theme: ReturnType<typeof useAppTheme>["theme"];
 }) {
   const user = useUserStore((state) => state.user);
+  const { isDark } = useAppTheme();
   const preferences = usePreferencesStore((state) => state.preferences);
   const loadingpreferences = usePreferencesStore((state) => state.isLoading);
   const fetchPreferences = usePreferencesStore(
@@ -589,11 +603,9 @@ function FeatureCard({
         styles.featureCard,
         {
           backgroundColor: theme.surfaceVariant,
-          shadowColor: "#000",
-          shadowOffset: { width: 0, height: 4 },
-          shadowOpacity: 0.25,
-          shadowRadius: 8,
-          elevation: 5,
+          boxShadow: isDark
+            ? "0px 0px 18px #0000004d"
+            : "0px 0px 18px #8681814d",
         },
       ]}
     >
@@ -673,12 +685,14 @@ function StartButton({
   theme,
 }: {
   isActive: boolean;
-  onToggle: () => void;
+  onToggle: () => void | Promise<void>;
   theme: ReturnType<typeof useAppTheme>["theme"];
 }) {
   return (
     <Pressable
-      onPress={onToggle}
+      onPress={() => {
+        void onToggle();
+      }}
       style={[
         styles.startButton,
         {
