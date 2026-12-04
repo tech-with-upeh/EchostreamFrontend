@@ -25,6 +25,7 @@ export default function SegmentedTabs({ tabs, activeIndex, onChange }: Segmented
   const progress = useSharedValue(activeIndex);
   useEffect(() => {
     progress.value = withSpring(activeIndex, SPRING);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeIndex]);
 
   const indicatorStyle = useAnimatedStyle(() => ({

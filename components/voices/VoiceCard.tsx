@@ -87,8 +87,8 @@ export default function VoiceCard({
   );
   const [loading, setLoading] = useState(false);
   const [loadingSelect, setLoadingSelect] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [country, setCountry] = useState<string>("");
+  const [, setError] = useState<string | null>(null);
+  const [, setCountry] = useState<string>("");
   const [Lang, setLang] = useState<string>(
     isFish ? (voice.languageLabel ?? "") : "",
   );
@@ -144,6 +144,7 @@ export default function VoiceCard({
     return () => {
       cancelled = true;
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.short_name, isFish]);
 
   const computedName = isFish
@@ -352,6 +353,7 @@ function MiniWaveBar({ index, color }: { index: number; color: string }) {
       true,
     );
     return () => cancelAnimation(height);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const barStyle = useAnimatedStyle(() => ({ height: height.value }));

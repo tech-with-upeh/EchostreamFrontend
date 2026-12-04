@@ -2,6 +2,7 @@ import { useAppTheme } from '@/hooks/use-theme-color';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
 interface PremiumBannerProps {
@@ -10,8 +11,9 @@ interface PremiumBannerProps {
   onPress: () => void;
 }
 
-export default function PremiumBanner({ title, ctaLabel = 'Start your Free Premium Trial', onPress }: PremiumBannerProps) {
+export default function PremiumBanner({ title, ctaLabel, onPress }: PremiumBannerProps) {
   const { theme } = useAppTheme();
+  const { t } = useTranslation();
 
   return (
     <Pressable onPress={onPress}>
@@ -24,7 +26,7 @@ export default function PremiumBanner({ title, ctaLabel = 'Start your Free Premi
         <Text style={[styles.title, { color: theme.buttonText }]}>{title}</Text>
         <Pressable onPress={onPress} style={[styles.cta, { backgroundColor: theme.surface }]}>
           <MaterialCommunityIcons name="crown" size={15} color={theme.primary} />
-          <Text style={[styles.ctaText, { color: theme.primary }]}>{ctaLabel}</Text>
+          <Text style={[styles.ctaText, { color: theme.primary }]}>{ctaLabel ?? t('common.upgradeToPro')}</Text>
           <Ionicons name="arrow-forward" size={14} color={theme.primary} />
         </Pressable>
       </LinearGradient>

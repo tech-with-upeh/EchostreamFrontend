@@ -1,5 +1,6 @@
 import { getLiveStatus } from "@/lib/api";
 import type { LiveStatus } from "@/lib/schema";
+import { reportError } from "@/store/error.store";
 import { create } from "zustand";
 
 interface LiveStatusState {
@@ -7,6 +8,10 @@ interface LiveStatusState {
   isLoading: boolean; // true only for the very first fetch ever
   hasFetchedOnce: boolean;
   fetchLiveStatus: (force?: boolean) => Promise<void>;
+  /** Update the cached status without a round-trip (websocket state, start/stop). */
+  setLiveStatus: (status: LiveStatus) => void;
+  /** Forget the cached status when the owning account signs out. */
+  clearLiveStatus: () => void;
 }
 
 export const useLiveStatusStore = create<LiveStatusState>((set, get) => ({
@@ -32,4 +37,10 @@ export const useLiveStatusStore = create<LiveStatusState>((set, get) => ({
       set({ isLoading: false, hasFetchedOnce: true });
     }
   },
+
+  setLiveStatus: (status) =>
+    set({ status, isLoading: false, hasFetchedOnce: true }),
+
+  clearLiveStatus: () =>
+    set({ status: null, isLoading: false, hasFetchedOnce: false }),
 }));

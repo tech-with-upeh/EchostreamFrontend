@@ -28,6 +28,7 @@ export default function FloatingTabBar({ state, navigation }: BottomTabBarProps)
   const indicatorX = useSharedValue(0);
   useEffect(() => {
     indicatorX.value = withSpring(state.index * tabWidth, SPRING);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.index, tabWidth]);
 
   const indicatorStyle = useAnimatedStyle(() => ({

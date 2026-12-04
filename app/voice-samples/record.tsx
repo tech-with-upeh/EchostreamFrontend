@@ -218,6 +218,7 @@ export default function RecordVoiceScreen() {
     }, 200);
 
     return () => clearInterval(id);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
   const startRecording = async () => {
@@ -292,7 +293,6 @@ export default function RecordVoiceScreen() {
       router.navigate("/(dashboard)/mic");
     } catch (error) {
       reportError("Failed to upload voice sample: " + error);
-      1;
 
       // Go back to the preview so the recording isn't lost.
       setState("preview");
@@ -393,7 +393,7 @@ export default function RecordVoiceScreen() {
       {/* Header */}
       <Animated.View entering={FadeInDown.duration(450)} style={styles.header}>
         <Pressable onPress={handleClose} hitSlop={12} style={styles.backButton}>
-          <Ionicons name="arrow-back" size={22} color={theme.onSurface} />
+          <Ionicons name="chevron-back" size={22} color={theme.onSurface} />
         </Pressable>
 
         <Text
@@ -648,6 +648,7 @@ function WaveBar({
       cancelAnimation(upHeight);
       upHeight.value = withTiming(2, { duration: 150 });
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [magnitude, direction, animate]);
 
   const upStyle = useAnimatedStyle(() => ({ height: upHeight.value }));

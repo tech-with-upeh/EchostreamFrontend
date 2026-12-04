@@ -1,174 +1,313 @@
 import GamerTTSMascot from "@/components/common/Mascot";
 import { useAppTheme } from "@/hooks/use-theme-color";
+import {
+  ApiError,
+  closeHelpConversation,
+  createHelpConversation,
+  getHelpConversation,
+  sendHelpMessage,
+} from "@/lib/api";
+import type {
+  HelpConversation,
+  HelpMessage,
+  HelpSource,
+} from "@/lib/schema";
+import { reportError } from "@/store/error.store";
 import { useUserStore } from "@/store/user.store";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { useRouter } from "expo-router";
-import React, { useMemo, useRef, useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-    Dimensions,
-    Image,
-    KeyboardAvoidingView,
-    Platform,
-    Pressable,
-    ScrollView,
-    StatusBar,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  Dimensions,
+  Image,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
-import Animated, {
-    FadeInDown,
-    FadeInUp,
-    Layout,
-} from "react-native-reanimated";
+import Animated, { FadeInDown, FadeInUp, Layout } from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 const { width, height } = Dimensions.get("window");
 
-type MessageSender = "user" | "support";
+const SUPPORT_EMAIL = "support@echostreams.app";
 
-type ChatMessage = {
+type UiMessage = {
   id: string;
-  sender: MessageSender;
-  text?: string;
-  time: string;
-  type?: "text" | "image";
-  imageUri?: string;
-  failed?: boolean;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt: string;
+  pending?: boolean;
+  sources?: HelpSource[];
 };
 
-const INITIAL_MESSAGES: ChatMessage[] = [
-  {
-    id: "1",
-    sender: "support",
-    text: "Hey! 👋 How can I help you with EchoStream?",
-    time: "6:12 PM",
-  },
-  {
-    id: "2",
-    sender: "user",
-    text: "I'm having trouble setting up my voice.",
-    time: "6:13 PM",
-  },
-  {
-    id: "3",
-    sender: "support",
-    text: "Sure. Are you trying to use a regular TTS voice or your own cloned voice?",
-    time: "6:13 PM",
-  },
-  {
-    id: "4",
-    sender: "user",
-    text: "My own cloned voice.",
-    time: "6:14 PM",
-  },
-  {
-    id: "5",
-    sender: "user",
-    text: "I already recorded the sample.",
-    time: "6:14 PM",
-  },
-  {
-    id: "6",
-    sender: "user",
-    text: "But I'm not sure what to do next.",
-    time: "6:14 PM",
-  },
-  {
-    id: "7",
-    sender: "support",
-    text: "No problem. I can walk you through it step by step.",
-    time: "6:15 PM",
-  },
-];
+function toUiMessage(message: HelpMessage): UiMessage {
+  return {
+    id: String(message.id),
+    role: message.role,
+    content: message.content,
+    createdAt: message.created_at,
+  };
+}
 
-function formatCurrentTime() {
-  return new Date().toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+function formatMessageTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function minuteKey(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${date.getHours()}-${date.getMinutes()}`;
 }
 
 export default function HelpChatScreen() {
   const { theme, isDark } = useAppTheme();
   const router = useRouter();
+  const { chatId } = useLocalSearchParams<{ chatId?: string }>();
 
   const user = useUserStore((state) => state.user);
 
-  const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
-
+  const [conversationId, setConversationId] = useState<string | null>(
+    chatId ?? null,
+  );
+  const [conversation, setConversation] = useState<HelpConversation | null>(
+    null,
+  );
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [isLoading, setIsLoading] = useState(Boolean(chatId));
+  const [isSending, setIsSending] = useState(false);
   const [input, setInput] = useState("");
-  const [showRateLimitError, setShowRateLimitError] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [failedText, setFailedText] = useState<string | null>(null);
+  const [needsHumanSupport, setNeedsHumanSupport] = useState(false);
 
   const scrollRef = useRef<ScrollView>(null);
-  const recentSendTimes = useRef<number[]>([]);
-
   const avatarUri = user?.tt_image;
 
-  const sendMessage = () => {
-    const text = input.trim();
+  const goBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace("/support");
+  };
 
-    if (!text) return;
-
-    const now = Date.now();
-
-    recentSendTimes.current = recentSendTimes.current.filter(
-      (timestamp) => now - timestamp < 5000,
-    );
-
-    if (recentSendTimes.current.length <= 5) {
-      setShowRateLimitError(true);
+  useEffect(() => {
+    if (!chatId) {
+      setConversationId(null);
+      setConversation(null);
+      setMessages([]);
+      setNeedsHumanSupport(false);
+      setError(null);
+      setFailedText(null);
+      setIsLoading(false);
       return;
     }
 
-    recentSendTimes.current.push(now);
+    let active = true;
 
-    setShowRateLimitError(false);
+    setIsLoading(true);
+    setError(null);
+    setMessages([]);
+    setConversation(null);
+    setNeedsHumanSupport(false);
 
-    const newMessage: ChatMessage = {
-      id: `${now}`,
-      sender: "user",
-      text,
-      time: formatCurrentTime(),
+    getHelpConversation(chatId)
+      .then((detail) => {
+        if (!active) return;
+        setConversation(detail);
+        setConversationId(detail.id);
+        setMessages(detail.messages.map(toUiMessage));
+
+        const lastAssistant = [...detail.messages]
+          .reverse()
+          .find((message) => message.role === "assistant");
+        setNeedsHumanSupport(
+          lastAssistant?.provider === "echostream-help" ||
+            lastAssistant?.provider === "echostream-help-fallback",
+        );
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          err instanceof ApiError
+            ? err.detail
+            : "Unable to load this conversation.",
+        );
+        reportError(err, "Unable to load the support conversation.");
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [chatId]);
+
+  const send = async (rawText?: string) => {
+    const text = (rawText ?? input).trim();
+    if (!text || isSending) return;
+    if (conversation?.status === "closed") return;
+
+    setInput("");
+    setError(null);
+    setFailedText(null);
+    setIsSending(true);
+
+    const tempId = `local-${Date.now()}`;
+    const optimistic: UiMessage = {
+      id: tempId,
+      role: "user",
+      content: text,
+      createdAt: new Date().toISOString(),
+      pending: true,
     };
 
-    setMessages((current) => [...current, newMessage]);
-    setInput("");
+    setMessages((current) => [...current, optimistic]);
 
     requestAnimationFrame(() => {
       scrollRef.current?.scrollToEnd({ animated: true });
     });
+
+    try {
+      let id = conversationId;
+
+      if (!id) {
+        const created = await createHelpConversation(text.slice(0, 80));
+        id = created.id;
+        setConversationId(created.id);
+        setConversation(created);
+      }
+
+      const response = await sendHelpMessage(id, text);
+
+      setMessages((current) => {
+        const withoutTemp = current.filter(
+          (message) => message.id !== tempId,
+        );
+        return [
+          ...withoutTemp,
+          toUiMessage(response.user_message),
+          {
+            ...toUiMessage(response.assistant_message),
+            sources: response.sources,
+          },
+        ];
+      });
+
+      setNeedsHumanSupport(response.needs_human_support);
+
+      setConversation((current) =>
+        current
+          ? {
+              ...current,
+              title: current.title ?? text.slice(0, 80),
+              last_message_at: response.assistant_message.created_at,
+              updated_at: response.assistant_message.created_at,
+            }
+          : current,
+      );
+    } catch (err) {
+      setMessages((current) =>
+        current.filter((message) => message.id !== tempId),
+      );
+      setFailedText(text);
+      setError(
+        err instanceof ApiError ? err.detail : "Message could not be sent.",
+      );
+      reportError(err, "Unable to send your support message.");
+    } finally {
+      setIsSending(false);
+    }
   };
 
-  const messageGroups = useMemo(() => {
-    return messages.map((message, index) => {
-      const previous = messages[index - 1];
-      const next = messages[index + 1];
+  const retrySend = () => {
+    if (!failedText || isSending) return;
+    const text = failedText;
+    setFailedText(null);
+    setError(null);
+    void send(text);
+  };
 
-      const isSameAsPrevious =
-        previous?.sender === message.sender && previous?.time === message.time;
+  const confirmClose = () => {
+    if (!conversationId) return;
 
-      const isSameAsNext =
-        next?.sender === message.sender && next?.time === message.time;
+    Alert.alert(
+      "Close conversation",
+      "You can start a new conversation whenever you need us.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Close",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              const updated = await closeHelpConversation(conversationId);
+              setConversation(updated);
+            } catch (err) {
+              setError(
+                err instanceof ApiError
+                  ? err.detail
+                  : "Unable to close this conversation.",
+              );
+              reportError(err, "Unable to close the support conversation.");
+            }
+          },
+        },
+      ],
+    );
+  };
 
-      return {
-        message,
-        isFirst: !isSameAsPrevious,
-        isLast: !isSameAsNext,
-      };
-    });
-  }, [messages]);
+  const messageGroups = useMemo(
+    () =>
+      messages.map((message, index) => {
+        const previous = messages[index - 1];
+        const next = messages[index + 1];
+
+        const sameAsPrevious =
+          previous?.role === message.role &&
+          minuteKey(previous.createdAt) === minuteKey(message.createdAt);
+        const sameAsNext =
+          next?.role === message.role &&
+          minuteKey(next.createdAt) === minuteKey(message.createdAt);
+
+        return {
+          message,
+          isFirst: !sameAsPrevious,
+          isLast: !sameAsNext,
+        };
+      }),
+    [messages],
+  );
+
+  const isClosed = conversation?.status === "closed";
+  const canCompose =
+    !isLoading && !(Boolean(chatId) && !conversation && !error) && !isClosed;
+  const showEmptyState =
+    !isLoading && messages.length === 0 && !(Boolean(chatId) && error);
+  const conversationUnavailable = Boolean(chatId) && !isLoading && !conversation;
+
+  const headerTitle = conversation?.title || "Support";
+  const headerSubtitle = isClosed
+    ? "Closed"
+    : conversation
+      ? "Active"
+      : chatId
+        ? "Loading…"
+        : "New conversation";
 
   return (
     <SafeAreaView
-      style={[
-        styles.container,
-        {
-          backgroundColor: theme.background,
-        },
-      ]}
+      style={[styles.container, { backgroundColor: theme.background }]}
     >
       <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
@@ -178,14 +317,12 @@ export default function HelpChatScreen() {
           colors={theme.bgGradient}
           style={StyleSheet.absoluteFillObject}
         />
-
         <LinearGradient
           colors={[theme.topGlow, "transparent"]}
           style={styles.topAmbientGlow}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
         />
-
         <LinearGradient
           colors={[theme.bottomGlow, "transparent"]}
           style={styles.bottomAmbientGlow}
@@ -199,23 +336,72 @@ export default function HelpChatScreen() {
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}
       >
-        {/* Back button */}
+        {/* Header */}
         <Animated.View
           entering={FadeInDown.duration(400)}
-          style={styles.header}
+          style={[styles.header, { borderBottomColor: theme.outline }]}
         >
           <Pressable
-            onPress={() => router.back()}
+            onPress={goBack}
             hitSlop={10}
             style={({ pressed }) => [
               styles.backButton,
-              {
-                opacity: pressed ? 0.55 : 1,
-              },
+              { opacity: pressed ? 0.55 : 1 },
             ]}
           >
             <Ionicons name="chevron-back" size={21} color={theme.onSurface} />
           </Pressable>
+
+          <View style={styles.headerText}>
+            <Text
+              numberOfLines={1}
+              style={[styles.headerTitle, { color: theme.onSurface }]}
+            >
+              {headerTitle}
+            </Text>
+            <View style={styles.headerStatusRow}>
+              <View
+                style={[
+                  styles.headerStatusDot,
+                  {
+                    backgroundColor: isClosed
+                      ? "#8B8B96"
+                      : conversation
+                        ? "#22C55E"
+                        : theme.primary,
+                  },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.headerSubtitle,
+                  { color: theme.onSurfaceVariant },
+                ]}
+              >
+                {headerSubtitle}
+              </Text>
+            </View>
+          </View>
+
+          {conversation && !isClosed ? (
+            <Pressable
+              onPress={confirmClose}
+              hitSlop={10}
+              accessibilityLabel="Close conversation"
+              style={({ pressed }) => [
+                styles.headerAction,
+                { opacity: pressed ? 0.55 : 1 },
+              ]}
+            >
+              <Ionicons
+                name="checkmark-done-outline"
+                size={20}
+                color={theme.onSurfaceVariant}
+              />
+            </Pressable>
+          ) : (
+            <View style={styles.headerActionSpacer} />
+          )}
         </Animated.View>
 
         {/* Conversation */}
@@ -227,31 +413,114 @@ export default function HelpChatScreen() {
           keyboardShouldPersistTaps="handled"
           onContentSizeChange={() => {
             requestAnimationFrame(() => {
-              scrollRef.current?.scrollToEnd({
-                animated: false,
-              });
+              scrollRef.current?.scrollToEnd({ animated: false });
             });
           }}
         >
+          {isLoading ? (
+            <View style={styles.loadingState}>
+              <ActivityIndicator size="large" color={theme.primary} />
+              <Text
+                style={[styles.loadingText, { color: theme.onSurfaceVariant }]}
+              >
+                Loading conversation…
+              </Text>
+            </View>
+          ) : null}
+
+          {conversationUnavailable ? (
+            <View style={styles.unavailableState}>
+              <View
+                style={[
+                  styles.unavailableIcon,
+                  { backgroundColor: "#EF444418" },
+                ]}
+              >
+                <Ionicons
+                  name="chatbubble-ellipses-outline"
+                  size={30}
+                  color="#EF4444"
+                />
+              </View>
+              <Text
+                style={[styles.unavailableTitle, { color: theme.onSurface }]}
+              >
+                Conversation unavailable
+              </Text>
+              <Text
+                style={[
+                  styles.unavailableText,
+                  { color: theme.onSurfaceVariant },
+                ]}
+              >
+                {error ?? "This conversation could not be loaded."}
+              </Text>
+              <Pressable
+                onPress={() => router.replace("/livechat")}
+                style={({ pressed }) => [
+                  styles.unavailableButton,
+                  { borderColor: theme.primary, opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
+                <Ionicons name="add" size={17} color={theme.primary} />
+                <Text
+                  style={[
+                    styles.unavailableButtonText,
+                    { color: theme.primary },
+                  ]}
+                >
+                  Start a new conversation
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {showEmptyState ? (
+            <View style={styles.emptyState}>
+              <GamerTTSMascot width={88} height={88} />
+              <Text style={[styles.emptyTitle, { color: theme.onSurface }]}>
+                Talk to our team
+              </Text>
+              <Text
+                style={[styles.emptyText, { color: theme.onSurfaceVariant }]}
+              >
+                Ask about billing, voices, live streaming, or anything else.
+                Our assistant replies instantly and escalates when it can&apos;t
+                help.
+              </Text>
+            </View>
+          ) : null}
+
           {messageGroups.map(({ message, isFirst, isLast }, index) => {
-            const isUser = message.sender === "user";
+            const isUser = message.role === "user";
+
+            if (message.role === "system") {
+              return (
+                <Text
+                  key={message.id}
+                  style={[
+                    styles.systemMessage,
+                    { color: theme.onSurfaceVariant },
+                  ]}
+                >
+                  {message.content}
+                </Text>
+              );
+            }
 
             return (
               <Animated.View
                 key={message.id}
                 entering={FadeInUp.duration(350).delay(
-                  Math.min(index * 35, 250),
+                  Math.min(index * 25, 200),
                 )}
                 layout={Layout.springify()}
                 style={[
                   styles.messageRow,
                   isUser ? styles.userMessageRow : styles.supportMessageRow,
-                  {
-                    marginTop: isFirst ? 14 : 3,
-                  },
+                  { marginTop: isFirst ? 14 : 3 },
                 ]}
               >
-                {/* Support avatar */}
                 {!isUser && isFirst ? (
                   <GamerTTSMascot height={34} width={34} />
                 ) : !isUser ? (
@@ -264,118 +533,98 @@ export default function HelpChatScreen() {
                     isUser && styles.userMessageColumn,
                   ]}
                 >
-                  {message.type === "image" ? (
-                    <View
+                  <View
+                    style={[
+                      styles.messageBubble,
+                      isUser ? styles.userBubble : styles.supportBubble,
+                      {
+                        backgroundColor: isUser
+                          ? theme.primary
+                          : theme.surfaceVariant,
+                        opacity: message.pending ? 0.7 : 1,
+                      },
+                    ]}
+                  >
+                    <Text
                       style={[
-                        styles.imageBubble,
+                        styles.messageText,
                         {
-                          backgroundColor: theme.surfaceVariant,
-                          borderColor: message.failed
-                            ? "#EF4444"
-                            : "transparent",
+                          color: isUser
+                            ? theme.buttonText
+                            : theme.onSurface,
                         },
                       ]}
                     >
-                      {message.imageUri ? (
-                        <Image
-                          source={{ uri: message.imageUri }}
-                          style={styles.messageImage}
-                        />
-                      ) : (
-                        <View
-                          style={[
-                            styles.imagePlaceholder,
+                      {message.content}
+                    </Text>
+                  </View>
+
+                  {message.sources && message.sources.length > 0 ? (
+                    <View style={styles.sources}>
+                      <Text
+                        style={[
+                          styles.sourcesLabel,
+                          { color: theme.onSurfaceVariant },
+                        ]}
+                      >
+                        Related articles
+                      </Text>
+                      {message.sources.slice(0, 3).map((source) => (
+                        <Pressable
+                          key={source.slug}
+                          onPress={() =>
+                            router.push(
+                              `/article?slug=${encodeURIComponent(source.slug)}`,
+                            )
+                          }
+                          style={({ pressed }) => [
+                            styles.sourceChip,
                             {
-                              backgroundColor: `${theme.primary}10`,
+                              borderColor: theme.outline,
+                              backgroundColor: theme.surface,
+                              opacity: pressed ? 0.7 : 1,
                             },
                           ]}
                         >
                           <Ionicons
-                            name={
-                              message.failed
-                                ? "alert-circle-outline"
-                                : "image-outline"
-                            }
-                            size={28}
-                            color={
-                              message.failed
-                                ? "#EF4444"
-                                : theme.onSurfaceVariant
-                            }
+                            name="document-text-outline"
+                            size={12}
+                            color={theme.primary}
                           />
-                        </View>
-                      )}
-
-                      {message.failed && (
-                        <View style={styles.imageErrorRow}>
-                          <Ionicons
-                            name="alert-circle"
-                            size={14}
-                            color="#EF4444"
-                          />
-
                           <Text
+                            numberOfLines={1}
                             style={[
-                              styles.imageErrorText,
-                              {
-                                color: "#EF4444",
-                              },
+                              styles.sourceText,
+                              { color: theme.onSurfaceVariant },
                             ]}
                           >
-                            Couldn't send image
+                            {source.title}
                           </Text>
-                        </View>
-                      )}
+                        </Pressable>
+                      ))}
                     </View>
-                  ) : (
-                    <View
-                      style={[
-                        styles.messageBubble,
-                        isUser ? styles.userBubble : styles.supportBubble,
-                        {
-                          backgroundColor: isUser
-                            ? theme.primary
-                            : theme.surfaceVariant,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.messageText,
-                          {
-                            color: isUser ? theme.buttonText : theme.onSurface,
-                          },
-                        ]}
-                      >
-                        {message.text}
-                      </Text>
-                    </View>
-                  )}
+                  ) : null}
 
-                  {/* Only show timestamp once for a group */}
-                  {isLast && (
+                  {isLast ? (
                     <Text
                       style={[
                         styles.timestamp,
                         isUser ? styles.userTimestamp : styles.supportTimestamp,
-                        {
-                          color: theme.onSurfaceVariant,
-                        },
+                        { color: theme.onSurfaceVariant },
                       ]}
                     >
-                      {message.time}
+                      {message.pending
+                        ? "Sending…"
+                        : formatMessageTime(message.createdAt)}
                     </Text>
-                  )}
+                  ) : null}
                 </View>
 
-                {/* User avatar */}
                 {isUser && isFirst ? (
                   <View
                     style={[
                       styles.userAvatar,
-                      {
-                        backgroundColor: theme.surfaceVariant,
-                      },
+                      { backgroundColor: theme.surfaceVariant },
                     ]}
                   >
                     {avatarUri ? (
@@ -398,25 +647,100 @@ export default function HelpChatScreen() {
             );
           })}
 
-          {/* Rate limit error */}
-          {showRateLimitError && (
+          {isSending ? (
+            <Animated.View
+              entering={FadeInUp.duration(300)}
+              style={[styles.messageRow, styles.supportMessageRow]}
+            >
+              <GamerTTSMascot height={34} width={34} />
+              <View
+                style={[
+                  styles.typingBubble,
+                  { backgroundColor: theme.surfaceVariant },
+                ]}
+              >
+                <ActivityIndicator size="small" color={theme.primary} />
+                <Text
+                  style={[
+                    styles.typingText,
+                    { color: theme.onSurfaceVariant },
+                  ]}
+                >
+                  EchoStream is typing…
+                </Text>
+              </View>
+            </Animated.View>
+          ) : null}
+
+          {needsHumanSupport && !isSending ? (
+            <Animated.View
+              entering={FadeInDown.duration(300)}
+              style={[
+                styles.humanSupportBanner,
+                {
+                  backgroundColor: `${theme.primary}12`,
+                  borderColor: `${theme.primary}40`,
+                },
+              ]}
+            >
+              <Ionicons
+                name="headset-outline"
+                size={19}
+                color={theme.primary}
+              />
+              <View style={styles.humanSupportContent}>
+                <Text
+                  style={[
+                    styles.humanSupportTitle,
+                    { color: theme.onSurface },
+                  ]}
+                >
+                  Want a human?
+                </Text>
+                <Text
+                  style={[
+                    styles.humanSupportText,
+                    { color: theme.onSurfaceVariant },
+                  ]}
+                >
+                  I couldn&apos;t fully answer that one. Email our team and
+                  we&apos;ll take it from here.
+                </Text>
+                <Pressable
+                  onPress={() => void Linking.openURL(`mailto:${SUPPORT_EMAIL}`)}
+                  style={({ pressed }) => [
+                    styles.humanSupportLink,
+                    { opacity: pressed ? 0.7 : 1 },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.humanSupportLinkText,
+                      { color: theme.primary },
+                    ]}
+                  >
+                    {SUPPORT_EMAIL}
+                  </Text>
+                  <Ionicons
+                    name="open-outline"
+                    size={13}
+                    color={theme.primary}
+                  />
+                </Pressable>
+              </View>
+            </Animated.View>
+          ) : null}
+
+          {error && !conversationUnavailable ? (
             <Animated.View
               entering={FadeInDown.duration(300)}
               style={[
                 styles.errorContainer,
-                {
-                  backgroundColor: "#EF444412",
-                  borderColor: "#EF444430",
-                },
+                { backgroundColor: "#EF444412", borderColor: "#EF444430" },
               ]}
             >
               <View
-                style={[
-                  styles.errorIcon,
-                  {
-                    backgroundColor: "#EF444420",
-                  },
-                ]}
+                style={[styles.errorIcon, { backgroundColor: "#EF444420" }]}
               >
                 <Ionicons
                   name="alert-circle-outline"
@@ -424,116 +748,124 @@ export default function HelpChatScreen() {
                   color="#EF4444"
                 />
               </View>
-
               <View style={styles.errorContent}>
                 <Text
-                  style={[
-                    styles.errorTitle,
-                    {
-                      color: theme.onSurface,
-                    },
-                  ]}
+                  style={[styles.errorTitle, { color: theme.onSurface }]}
                 >
-                  You're sending messages too quickly
+                  Message not sent
                 </Text>
-
                 <Text
-                  style={[
-                    styles.errorText,
-                    {
-                      color: theme.onSurfaceVariant,
-                    },
-                  ]}
+                  style={[styles.errorText, { color: theme.onSurfaceVariant }]}
                 >
-                  Please wait a moment before sending another message.
+                  {error}
                 </Text>
               </View>
-
-              <Pressable
-                onPress={() => setShowRateLimitError(false)}
-                hitSlop={8}
-              >
-                <Ionicons
-                  name="close"
-                  size={18}
-                  color={theme.onSurfaceVariant}
-                />
-              </Pressable>
+              {failedText ? (
+                <Pressable onPress={retrySend} hitSlop={8}>
+                  <Text style={[styles.retryText, { color: theme.primary }]}>
+                    Retry
+                  </Text>
+                </Pressable>
+              ) : (
+                <Pressable onPress={() => setError(null)} hitSlop={8}>
+                  <Ionicons
+                    name="close"
+                    size={18}
+                    color={theme.onSurfaceVariant}
+                  />
+                </Pressable>
+              )}
             </Animated.View>
-          )}
+          ) : null}
 
           <View style={styles.bottomSpace} />
         </ScrollView>
 
-        {/* Composer */}
-        <View
-          style={[
-            styles.composerArea,
-            {
-              backgroundColor: "transparent",
-            },
-          ]}
-        >
+        {/* Composer / closed state */}
+        {isClosed ? (
           <View
-            style={[
-              styles.composer,
-              {
-                backgroundColor: theme.surfaceVariant,
-                borderColor: "transparent",
-              },
-            ]}
+            style={[styles.closedBanner, { borderTopColor: theme.outline }]}
           >
-            <TextInput
-              value={input}
-              onChangeText={(value) => {
-                setInput(value);
-
-                if (showRateLimitError) {
-                  setShowRateLimitError(false);
-                }
-              }}
-              placeholder="Type your message..."
-              placeholderTextColor={theme.onSurfaceVariant}
-              multiline
-              maxLength={2000}
-              style={[
-                styles.input,
-                {
-                  color: theme.onSurface,
-                },
-              ]}
-              textAlignVertical="center"
-              returnKeyType="send"
-              blurOnSubmit={false}
-              onSubmitEditing={sendMessage}
-            />
-
+            <Text
+              style={[styles.closedText, { color: theme.onSurfaceVariant }]}
+            >
+              This conversation is closed.
+            </Text>
             <Pressable
-              onPress={sendMessage}
-              disabled={!input.trim()}
-              hitSlop={8}
+              onPress={() => router.replace("/livechat")}
               style={({ pressed }) => [
-                styles.sendButton,
-                {
-                  backgroundColor: input.trim()
-                    ? theme.primary
-                    : `${theme.primary}35`,
-                  transform: [
-                    {
-                      scale: pressed && input.trim() ? 0.9 : 1,
-                    },
-                  ],
-                },
+                styles.closedButton,
+                { borderColor: theme.primary, opacity: pressed ? 0.7 : 1 },
               ]}
             >
-              <Ionicons
-                name="send"
-                size={17}
-                color={input.trim() ? theme.buttonText : theme.onSurfaceVariant}
-              />
+              <Ionicons name="add" size={16} color={theme.primary} />
+              <Text
+                style={[styles.closedButtonText, { color: theme.primary }]}
+              >
+                New conversation
+              </Text>
             </Pressable>
           </View>
-        </View>
+        ) : conversationUnavailable ? null : (
+          <View style={styles.composerArea}>
+            <View
+              style={[styles.composer, { backgroundColor: theme.surfaceVariant }]}
+            >
+              <TextInput
+                value={input}
+                onChangeText={(value) => {
+                  setInput(value);
+                  if (error && !failedText) setError(null);
+                }}
+                placeholder="Type your message..."
+                placeholderTextColor={theme.onSurfaceVariant}
+                multiline
+                maxLength={4000}
+                editable={canCompose && !isSending}
+                style={[styles.input, { color: theme.onSurface }]}
+                textAlignVertical="center"
+                returnKeyType="send"
+                blurOnSubmit={false}
+                onSubmitEditing={() => void send()}
+              />
+
+              <Pressable
+                onPress={() => void send()}
+                disabled={!canCompose || isSending || !input.trim()}
+                hitSlop={8}
+                style={({ pressed }) => [
+                  styles.sendButton,
+                  {
+                    backgroundColor:
+                      canCompose && input.trim() && !isSending
+                        ? theme.primary
+                        : `${theme.primary}35`,
+                    transform: [
+                      {
+                        scale:
+                          pressed && canCompose && input.trim() ? 0.9 : 1,
+                      },
+                    ],
+                  },
+                ]}
+              >
+                {isSending ? (
+                  <ActivityIndicator size="small" color={theme.buttonText} />
+                ) : (
+                  <Ionicons
+                    name="send"
+                    size={17}
+                    color={
+                      canCompose && input.trim()
+                        ? theme.buttonText
+                        : theme.onSurfaceVariant
+                    }
+                  />
+                )}
+              </Pressable>
+            </View>
+          </View>
+        )}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -543,11 +875,9 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-
   keyboardContainer: {
     flex: 1,
   },
-
   topAmbientGlow: {
     position: "absolute",
     top: -60,
@@ -556,7 +886,6 @@ const styles = StyleSheet.create({
     height: height * 0.45,
     borderRadius: width,
   },
-
   bottomAmbientGlow: {
     position: "absolute",
     bottom: -60,
@@ -565,14 +894,13 @@ const styles = StyleSheet.create({
     height: height * 0.35,
     borderRadius: width,
   },
-
   header: {
-    paddingHorizontal: 4,
-    paddingTop: 10,
-    height: 62,
-    justifyContent: "center",
+    minHeight: 62,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-
   backButton: {
     width: 42,
     height: 42,
@@ -580,85 +908,167 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
+  headerText: {
+    flex: 1,
+    marginHorizontal: 4,
+  },
+  headerTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  headerStatusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginTop: 2,
+  },
+  headerStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  headerSubtitle: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  headerAction: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerActionSpacer: {
+    width: 42,
+  },
   messagesScroll: {
     flex: 1,
   },
-
   messagesContent: {
     paddingHorizontal: 16,
     paddingTop: 8,
     paddingBottom: 20,
   },
-
+  loadingState: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 60,
+    gap: 10,
+  },
+  loadingText: {
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  emptyState: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 28,
+    paddingVertical: 54,
+  },
+  emptyTitle: {
+    fontSize: 20,
+    fontWeight: "700",
+    marginTop: 14,
+  },
+  emptyText: {
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: "center",
+    marginTop: 8,
+    maxWidth: 320,
+  },
+  unavailableState: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 28,
+    paddingVertical: 48,
+  },
+  unavailableIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 14,
+  },
+  unavailableTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+  },
+  unavailableText: {
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: "center",
+    marginTop: 7,
+    maxWidth: 320,
+  },
+  unavailableButton: {
+    marginTop: 18,
+    minHeight: 42,
+    borderRadius: 13,
+    borderWidth: 1,
+    paddingHorizontal: 15,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+  },
+  unavailableButtonText: {
+    fontSize: 13,
+    fontWeight: "700",
+  },
   messageRow: {
     width: "100%",
     flexDirection: "row",
     alignItems: "flex-end",
   },
-
   userMessageRow: {
     justifyContent: "flex-end",
   },
-
   supportMessageRow: {
     justifyContent: "flex-start",
   },
-
   messageColumn: {
     maxWidth: "78%",
   },
-
   userMessageColumn: {
     alignItems: "flex-end",
   },
-
   messageBubble: {
     paddingHorizontal: 15,
     paddingVertical: 11,
     borderRadius: 20,
     minHeight: 42,
   },
-
   userBubble: {
     borderBottomRightRadius: 6,
   },
-
   supportBubble: {
     borderBottomLeftRadius: 6,
   },
-
   messageText: {
     fontSize: 15,
     lineHeight: 21,
     fontWeight: "400",
   },
-
+  systemMessage: {
+    fontSize: 11,
+    textAlign: "center",
+    marginVertical: 10,
+    opacity: 0.8,
+  },
   timestamp: {
     fontSize: 10,
     lineHeight: 14,
     marginTop: 5,
   },
-
   userTimestamp: {
     textAlign: "right",
     marginRight: 3,
   },
-
   supportTimestamp: {
     marginLeft: 3,
   },
-
-  supportAvatar: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    marginRight: 8,
-  },
-
   userAvatar: {
     width: 34,
     height: 34,
@@ -668,51 +1078,86 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginLeft: 8,
   },
-
   userAvatarImage: {
     width: "100%",
     height: "100%",
   },
-
   avatarSpacer: {
     width: 42,
   },
-
-  imageBubble: {
-    borderRadius: 18,
-    padding: 5,
+  sources: {
+    marginTop: 8,
+    gap: 6,
+    alignItems: "flex-start",
+  },
+  sourcesLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.6,
+    textTransform: "uppercase",
+    marginLeft: 3,
+  },
+  sourceChip: {
+    maxWidth: "100%",
+    borderRadius: 10,
     borderWidth: 1,
-    overflow: "hidden",
-  },
-
-  messageImage: {
-    width: 190,
-    height: 190,
-    borderRadius: 14,
-  },
-
-  imagePlaceholder: {
-    width: 190,
-    height: 140,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  imageErrorRow: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 7,
-    paddingTop: 7,
-    paddingBottom: 3,
+    gap: 6,
   },
-
-  imageErrorText: {
-    fontSize: 11,
+  sourceText: {
+    fontSize: 11.5,
     fontWeight: "600",
+    flexShrink: 1,
   },
-
+  typingBubble: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 20,
+    borderBottomLeftRadius: 6,
+    marginLeft: 0,
+  },
+  typingText: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  humanSupportBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    marginTop: 18,
+    marginHorizontal: 2,
+    padding: 13,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  humanSupportContent: {
+    flex: 1,
+  },
+  humanSupportTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  humanSupportText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  humanSupportLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 7,
+  },
+  humanSupportLinkText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+  },
   errorContainer: {
     marginTop: 18,
     marginHorizontal: 2,
@@ -722,7 +1167,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
-
   errorIcon: {
     width: 34,
     height: 34,
@@ -731,33 +1175,31 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginRight: 10,
   },
-
   errorContent: {
     flex: 1,
     marginRight: 8,
   },
-
   errorTitle: {
     fontSize: 13,
     fontWeight: "700",
     marginBottom: 2,
   },
-
   errorText: {
     fontSize: 11,
     lineHeight: 16,
   },
-
+  retryText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
   bottomSpace: {
     height: 10,
   },
-
   composerArea: {
     paddingHorizontal: 14,
     paddingTop: 8,
     paddingBottom: Platform.OS === "ios" ? 8 : 10,
   },
-
   composer: {
     minHeight: 54,
     maxHeight: 130,
@@ -768,7 +1210,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-end",
   },
-
   input: {
     flex: 1,
     fontSize: 15,
@@ -778,7 +1219,6 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     paddingRight: 8,
   },
-
   sendButton: {
     width: 42,
     height: 42,
@@ -786,5 +1226,31 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 0,
+  },
+  closedBanner: {
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === "ios" ? 14 : 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    gap: 8,
+  },
+  closedText: {
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  closedButton: {
+    minHeight: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+  },
+  closedButtonText: {
+    fontSize: 12.5,
+    fontWeight: "700",
   },
 });

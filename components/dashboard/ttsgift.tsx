@@ -33,8 +33,6 @@ import {
   View,
 } from "react-native";
 
-const FREE_ALERT_LIMIT = 3;
-
 const GIFT_KEY_PREFIX = "gift-";
 
 const BASE_ALERT_ORDER = ["like", "follow", "gift"] as const;
@@ -138,6 +136,7 @@ export default function TtsGiftTab() {
     (state: { fetchGifts: any }) => state.fetchGifts,
   );
 
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const availableGifts = gifts ?? [];
 
   // ------------------------------------------------------------
@@ -169,6 +168,20 @@ export default function TtsGiftTab() {
   const isStarter = user?.plan === "starter";
 
   const premiumLocked = isStarter;
+
+  // Gift-specific sound alert caps by plan. Pro is unlimited.
+  const GIFT_ALERT_LIMITS: Record<string, number> = {
+    starter: 3,
+    essential: 10,
+  };
+
+  const giftAlertLimit = user
+    ? (GIFT_ALERT_LIMITS[user.plan] ?? Infinity)
+    : Infinity;
+
+  const planLabel = user
+    ? user.plan.charAt(0).toUpperCase() + user.plan.slice(1)
+    : "Starter";
 
   const [queueAlerts, setQueueAlerts] = useState(true);
 
@@ -218,7 +231,6 @@ export default function TtsGiftTab() {
       store.setPreferences(next);
 
       try {
-        console.log(next);
         const saved = await updatePreferences(next);
 
         if (pendingEventsRef.current === null) {
@@ -408,13 +420,12 @@ export default function TtsGiftTab() {
     [alerts],
   );
 
-  const atFreeAlertLimit =
-    premiumLocked && customGiftKeys.length >= FREE_ALERT_LIMIT;
-
   const allKeys = useMemo(
     () => [...BASE_ALERT_ORDER, ...customGiftKeys],
     [customGiftKeys],
   );
+
+  const atGiftAlertLimit = customGiftKeys.length >= giftAlertLimit;
 
   const filteredKeys = useMemo(() => {
     const query = alertQuery.trim().toLowerCase();
@@ -565,7 +576,7 @@ export default function TtsGiftTab() {
   }, []);
 
   const openGiftPicker = useCallback(() => {
-    if (atFreeAlertLimit) {
+    if (atGiftAlertLimit) {
       router.push("/pricing");
       return;
     }
@@ -573,7 +584,7 @@ export default function TtsGiftTab() {
     setGiftQuery("");
     setAlertQuery("");
     setGiftSheetVisible(true);
-  }, [atFreeAlertLimit, router]);
+  }, [atGiftAlertLimit, router]);
 
   // Tapping a gift row: close the sheet right away and drop an
   // optimistic row into the main list (with a spinner in place of the
@@ -590,12 +601,21 @@ export default function TtsGiftTab() {
       const key = giftAlertKey(gift.id);
       const wasAlreadyAdded = !!alerts[key];
 
-      if (atFreeAlertLimit && !wasAlreadyAdded) {
+      if (atGiftAlertLimit && !wasAlreadyAdded) {
         router.push("/pricing");
         return;
       }
 
       closeGiftPicker();
+
+      // Re-tapping a gift that already has an alert must not PUT the default
+      // payload: that replaces the whole config and silently wipes the voice,
+      // template, sound and volume the person configured. A gift with an alert
+      // is always enabled (switching it off deletes it), so there is nothing
+      // to re-save. Its settings stay reachable from the row in the main list.
+      if (wasAlreadyAdded) {
+        return;
+      }
 
       setPendingGiftKey(key);
 
@@ -609,13 +629,11 @@ export default function TtsGiftTab() {
       } catch (error) {
         reportError("Failed to add gift alert: " + error);
 
-        if (!wasAlreadyAdded) {
-          setAlerts((prev) => {
-            const next = { ...prev };
-            delete next[key];
-            return next;
-          });
-        }
+        setAlerts((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
       } finally {
         setPendingGiftKey(null);
       }
@@ -623,7 +641,7 @@ export default function TtsGiftTab() {
     [
       pendingGiftKey,
       alerts,
-      atFreeAlertLimit,
+      atGiftAlertLimit,
       router,
       closeGiftPicker,
       putGiftPreference,
@@ -731,7 +749,7 @@ export default function TtsGiftTab() {
                   },
                 ]}
               >
-                Alert for "{alertQuery}" couldn't be found
+                Alert for &quot;{alertQuery}&quot; couldn&apos;t be found
               </Text>
 
               <Text
@@ -877,9 +895,9 @@ export default function TtsGiftTab() {
             ]}
           />
 
-          {atFreeAlertLimit && (
+          {atGiftAlertLimit && (
             <PremiumBanner
-              title={`You've reached the ${FREE_ALERT_LIMIT}-alert limit. Upgrade for unlimited sound alerts!`}
+              title={`You've reached the ${giftAlertLimit}-gift limit on the ${planLabel} plan. Upgrade for more.`}
               onPress={() => router.push("/pricing")}
             />
           )}
@@ -902,7 +920,7 @@ export default function TtsGiftTab() {
               Add new Sound Alert
             </Text>
 
-            {atFreeAlertLimit && (
+            {atGiftAlertLimit && (
               <MaterialCommunityIcons name="crown" size={13} color="#f39b31" />
             )}
           </Pressable>
@@ -915,6 +933,7 @@ export default function TtsGiftTab() {
         icon="gift-outline"
         onClose={closeGiftPicker}
         maxHeight={0.92}
+        scrollable={false}
       >
         <View style={styles.pickerHeader}>
           <View style={{ flex: 1 }}>
@@ -993,11 +1012,14 @@ export default function TtsGiftTab() {
               })}
               renderItem={({ item: gift }) => {
                 const added = isGiftAdded(gift.id);
+                // At the plan cap only NEW gifts are blocked; tapping an
+                // existing alert just closes the sheet.
+                const locked = atGiftAlertLimit && !added;
 
                 return (
                   <Pressable
                     onPress={() => {
-                      if (premiumLocked) {
+                      if (locked) {
                         router.push("/pricing");
                         return;
                       }
@@ -1009,7 +1031,7 @@ export default function TtsGiftTab() {
                       {
                         borderColor: added ? theme.primary : theme.outline,
                         backgroundColor: added ? theme.surface : "transparent",
-                        opacity: premiumLocked ? 0.7 : 1,
+                        opacity: locked ? 0.7 : 1,
                       },
                     ]}
                   >
@@ -1048,7 +1070,7 @@ export default function TtsGiftTab() {
                       </Text>
                     </View>
 
-                    {premiumLocked ? (
+                    {locked ? (
                       <Ionicons
                         name="lock-closed"
                         size={18}
@@ -1162,6 +1184,7 @@ const styles = StyleSheet.create({
 
   giftList: {
     flex: 1,
+    minHeight: 0,
     paddingHorizontal: 20,
   },
 

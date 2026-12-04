@@ -6,10 +6,27 @@
   "build": {
     "development": {
       "developmentClient": true,
+      "distribution": "internal"
+    },
+    "preview": {
       "distribution": "internal",
-      "ios": {
-        "simulator": true
+      "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_BACKEND_URL": "https://api.echostreams.app",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "157012268191-r55cve7ueiv9rvo3kmg1b285u1uccjtt.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "157012268191-gn5q9hc0m19jd2u32tal4gb0598vt71r.apps.googleusercontent.com",
+        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
       }
+    },
+    "production": {
+      "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_BACKEND_URL": "https://api.echostreams.app",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "157012268191-r55cve7ueiv9rvo3kmg1b285u1uccjtt.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "157012268191-gn5q9hc0m19jd2u32tal4gb0598vt71r.apps.googleusercontent.com",
+        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
+      },
+      "autoIncrement": true
     }
   },
   "submit": {

@@ -1,10 +1,18 @@
 import GamerTTSMascot from "@/components/common/Mascot";
 import { useAppTheme } from "@/hooks/use-theme-color";
+import {
+  getFeaturedHelpArticles,
+  getHelpCategories,
+  searchHelpArticles,
+} from "@/lib/api";
+import type { HelpArticleSummary, HelpCategory } from "@/lib/schema";
+import { reportError } from "@/store/error.store";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+    ActivityIndicator,
     Dimensions,
     Pressable,
     ScrollView,
@@ -23,149 +31,59 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 const { width, height } = Dimensions.get("window");
 
-type FAQ = {
-  id: string;
-  question: string;
-  category: string;
-  icon: keyof typeof Ionicons.glyphMap;
-};
+const DEFAULT_FAQ_ICON: keyof typeof Ionicons.glyphMap = "help-circle-outline";
+const DEFAULT_CATEGORY_ICON: keyof typeof Ionicons.glyphMap =
+  "document-text-outline";
 
-type Category = {
-  id: string;
-  title: string;
-  description: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  articleCount?: number;
-};
+function resolveIcon(
+  icon: string | null | undefined,
+  fallback: keyof typeof Ionicons.glyphMap,
+): keyof typeof Ionicons.glyphMap {
+  if (!icon) return fallback;
 
-const FAQS: FAQ[] = [
-  {
-    id: "username",
-    question: "How do I update my username?",
-    category: "Account",
-    icon: "create-outline",
-  },
-  {
-    id: "voice-cloning",
-    question: "How do I clone my voice?",
-    category: "Voice Cloning",
-    icon: "mic-outline",
-  },
-  {
-    id: "free",
-    question: "Is EchoStream free?",
-    category: "Pricing",
-    icon: "gift-outline",
-  },
-  {
-    id: "tiktok",
-    question: "How do I connect my TikTok account?",
-    category: "Live Runtime",
-    icon: "musical-notes-outline",
-  },
-  {
-    id: "tts",
-    question: "How do I change my TTS voice?",
-    category: "Voices",
-    icon: "mic-outline",
-  },
-  {
-    id: "subscription",
-    question: "How do I change my subscription?",
-    category: "Pricing",
-    icon: "card-outline",
-  },
-];
+  const outline = `${icon}-outline`;
 
-const CATEGORIES: Category[] = [
-  {
-    id: "runtime",
-    title: "Live Runtime",
-    description: "Connecting TikTok and running EchoStream during your stream.",
-    icon: "radio-outline",
-    articleCount: 4,
-  },
-  {
-    id: "preferences",
-    title: "Preferences",
-    description: "Configure speech, comments, gifts, and other behavior.",
-    icon: "options-outline",
-    articleCount: 5,
-  },
-  {
-    id: "voices",
-    title: "Voices",
-    description: "Choose and customize the voices EchoStream uses.",
-    icon: "mic-outline",
-    articleCount: 3,
-  },
-  {
-    id: "cloning",
-    title: "Voice Cloning",
-    description: "Create and manage your own AI voice.",
-    icon: "mic-outline",
-    articleCount: 2,
-  },
-  {
-    id: "pricing",
-    title: "Pricing & Plans",
-    description: "Plans, upgrades, downgrades, and subscriptions.",
-    icon: "card-outline",
-    articleCount: 5,
-  },
-  {
-    id: "account",
-    title: "Account",
-    description: "Manage your profile, login, and account settings.",
-    icon: "person-outline",
-    articleCount: 5,
-  },
-  {
-    id: "alerts",
-    title: "Alerts",
-    description: "Configure sounds, gifts, follows, likes, and alerts.",
-    icon: "notifications-outline",
-    articleCount: 5,
-  },
-  {
-    id: "troubleshooting",
-    title: "Troubleshooting",
-    description: "Solutions for common EchoStream problems.",
-    icon: "construct-outline",
-    articleCount: 4,
-  },
-];
+  if (outline in Ionicons.glyphMap) {
+    return outline as keyof typeof Ionicons.glyphMap;
+  }
+
+  if (icon in Ionicons.glyphMap) {
+    return icon as keyof typeof Ionicons.glyphMap;
+  }
+
+  return fallback;
+}
 
 function getCategoryColors(
-  category: string,
+  categorySlug: string,
   theme: ReturnType<typeof useAppTheme>["theme"],
 ) {
-  switch (category) {
-    case "Voice Cloning":
+  switch (categorySlug) {
+    case "voice-cloning":
       return {
         background: `${theme.primary}18`,
         icon: theme.primary,
       };
 
-    case "Pricing":
+    case "plans-billing":
       return {
         background: "#A855F715",
         icon: "#A855F7",
       };
 
-    case "Live Runtime":
+    case "live-runtime":
       return {
         background: "#3B82F615",
         icon: "#3B82F6",
       };
 
-    case "Voices":
+    case "voices":
       return {
         background: "#10B98115",
         icon: "#10B981",
       };
 
-    case "Account":
+    case "account-settings":
       return {
         background: "#F59E0B15",
         icon: "#F59E0B",
@@ -184,32 +102,106 @@ export default function HelpCenterScreen() {
   const router = useRouter();
 
   const [search, setSearch] = useState("");
+  const [categories, setCategories] = useState<HelpCategory[]>([]);
+  const [featuredArticles, setFeaturedArticles] = useState<
+    HelpArticleSummary[]
+  >([]);
+  const [searchResults, setSearchResults] = useState<
+    HelpArticleSummary[] | null
+  >(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSearching, setIsSearching] = useState(false);
 
-  const filteredFAQs = useMemo(() => {
-    const query = search.trim().toLowerCase();
+  useEffect(() => {
+    let cancelled = false;
 
-    if (!query) {
-      return FAQS;
+    (async () => {
+      setIsLoading(true);
+      try {
+        const [nextCategories, nextFeatured] = await Promise.all([
+          getHelpCategories(),
+          getFeaturedHelpArticles(50),
+        ]);
+
+        if (cancelled) return;
+
+        setCategories(nextCategories);
+        setFeaturedArticles(nextFeatured);
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Error loading help center:", error);
+        reportError(error, "Unable to load the help center.");
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const query = search.trim();
+
+    // The backend requires at least two characters; shorter queries are
+    // filtered locally against the featured articles.
+    if (query.length < 2) {
+      setSearchResults(null);
+      setIsSearching(false);
+      return;
     }
 
-    return FAQS.filter(
-      (faq) =>
-        faq.question.toLowerCase().includes(query) ||
-        faq.category.toLowerCase().includes(query),
-    );
+    let cancelled = false;
+    setIsSearching(true);
+
+    const timer = setTimeout(async () => {
+      try {
+        const response = await searchHelpArticles(query, 50);
+        if (cancelled) return;
+        setSearchResults(response.results);
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Error searching help center:", error);
+        reportError(error, "Unable to search the help center.");
+        setSearchResults([]);
+      } finally {
+        if (!cancelled) setIsSearching(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [search]);
 
-  const openFAQ = (faq: FAQ) => {
-    // Later this can navigate to:
-    // /help-center/username
-    // or open an article returned from your backend.
-    console.log("Open FAQ:", faq.id);
+  const visibleArticles = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    if (!query) return featuredArticles;
+
+    if (query.length < 2) {
+      return featuredArticles.filter(
+        (article) =>
+          article.title.toLowerCase().includes(query) ||
+          article.category_title.toLowerCase().includes(query),
+      );
+    }
+
+    return searchResults ?? [];
+  }, [search, featuredArticles, searchResults]);
+
+  const openFAQ = (article: HelpArticleSummary) => {
+    router.push(`/article?slug=${encodeURIComponent(article.slug)}`);
   };
 
-  const openCategory = (category: Category) => {
-    // Later this can navigate to:
-    // /help-center/category/[id]
-    console.log("Open category:", category.id);
+  const openCategory = (category: HelpCategory) => {
+    router.push(
+      `/category-articles?slug=${encodeURIComponent(
+        category.slug,
+      )}&title=${encodeURIComponent(category.title)}`,
+    );
   };
 
   return (
@@ -289,6 +281,7 @@ export default function HelpCenterScreen() {
               placeholderTextColor={theme.onSurfaceVariant}
               style={[styles.searchInput, { color: theme.onSurface }]}
               returnKeyType="search"
+              maxLength={100}
             />
 
             <View style={[styles.searchIcon]}>
@@ -308,7 +301,7 @@ export default function HelpCenterScreen() {
             </Text>
 
             <Pressable
-              onPress={() => console.log("View all FAQs")}
+              onPress={() => router.push("/faq")}
               style={styles.viewAll}
             >
               <Text style={[styles.viewAllText, { color: theme.primaryDim }]}>
@@ -317,19 +310,31 @@ export default function HelpCenterScreen() {
             </Pressable>
           </View>
 
-          {filteredFAQs.length > 0 ? (
+          {isLoading || (isSearching && visibleArticles.length === 0) ? (
+            <View
+              style={[
+                styles.emptySearch,
+                { backgroundColor: theme.surfaceVariant },
+              ]}
+            >
+              <ActivityIndicator color={theme.primary} />
+            </View>
+          ) : visibleArticles.length > 0 ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.faqRow}
             >
-              {filteredFAQs.map((faq) => {
-                const categoryColors = getCategoryColors(faq.category, theme);
+              {visibleArticles.map((article) => {
+                const categoryColors = getCategoryColors(
+                  article.category_slug,
+                  theme,
+                );
 
                 return (
                   <Pressable
-                    key={faq.id}
-                    onPress={() => openFAQ(faq)}
+                    key={article.slug}
+                    onPress={() => openFAQ(article)}
                     style={[
                       styles.faqCard,
                       {
@@ -351,7 +356,7 @@ export default function HelpCenterScreen() {
                       ]}
                       numberOfLines={4}
                     >
-                      {faq.question}
+                      {article.title}
                     </Text>
 
                     <View style={styles.faqBottom}>
@@ -373,7 +378,7 @@ export default function HelpCenterScreen() {
                       </View>
 
                       <Ionicons
-                        name={faq.icon}
+                        name={resolveIcon(article.icon, DEFAULT_FAQ_ICON)}
                         size={46}
                         color={categoryColors.icon}
                       />
@@ -424,7 +429,7 @@ export default function HelpCenterScreen() {
             </Text>
 
             <Pressable
-              onPress={() => console.log("View all categories")}
+              onPress={() => router.push("/categories")}
               style={styles.viewAll}
             >
               <Text style={[styles.viewAllText, { color: theme.primaryDim }]}>
@@ -433,99 +438,122 @@ export default function HelpCenterScreen() {
             </Pressable>
           </View>
 
-          <View style={styles.categoryGrid}>
-            {CATEGORIES.map((category, index) => (
-              <Animated.View
-                key={category.id}
-                entering={FadeInUp.duration(400).delay(280 + index * 45)}
-                style={styles.categoryColumn}
-              >
-                <Pressable
-                  onPress={() => openCategory(category)}
-                  style={[
-                    styles.categoryCard,
-                    {
-                      backgroundColor: theme.surfaceVariant,
-                      borderColor: "transparent",
-                      boxShadow: isDark
-                        ? "0px 0px 18px #0000004d"
-                        : "0px 0px 18px #8681814d",
-                    },
-                  ]}
+          {isLoading ? (
+            <View
+              style={[
+                styles.emptySearch,
+                { backgroundColor: theme.surfaceVariant },
+              ]}
+            >
+              <ActivityIndicator color={theme.primary} />
+            </View>
+          ) : (
+            <View style={styles.categoryGrid}>
+              {categories.map((category, index) => (
+                <Animated.View
+                  key={category.slug}
+                  entering={FadeInUp.duration(400).delay(280 + index * 45)}
+                  style={styles.categoryColumn}
                 >
-                  <View style={[styles.categoryIcon]}>
-                    <Ionicons
-                      name={category.icon}
-                      size={22}
-                      color={theme.primary}
-                    />
-                  </View>
+                  <Pressable
+                    onPress={() => openCategory(category)}
+                    style={[
+                      styles.categoryCard,
+                      {
+                        backgroundColor: theme.surfaceVariant,
+                        borderColor: "transparent",
+                        boxShadow: isDark
+                          ? "0px 0px 18px #0000004d"
+                          : "0px 0px 18px #8681814d",
+                      },
+                    ]}
+                  >
+                    <View style={[styles.categoryIcon]}>
+                      <Ionicons
+                        name={resolveIcon(
+                          category.icon,
+                          DEFAULT_CATEGORY_ICON,
+                        )}
+                        size={22}
+                        color={theme.primary}
+                      />
+                    </View>
 
-                  <View style={styles.categoryContent}>
-                    <Text
-                      style={[styles.categoryTitle, { color: theme.onSurface }]}
-                      numberOfLines={1}
-                    >
-                      {category.title}
-                    </Text>
+                    <View style={styles.categoryContent}>
+                      <Text
+                        style={[
+                          styles.categoryTitle,
+                          { color: theme.onSurface },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {category.title}
+                      </Text>
 
-                    <Text
-                      style={[
-                        styles.categoryDescription,
-                        { color: theme.onSurfaceVariant },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {category.articleCount} articles
-                    </Text>
-                  </View>
-                </Pressable>
-              </Animated.View>
-            ))}
-          </View>
+                      <Text
+                        style={[
+                          styles.categoryDescription,
+                          { color: theme.onSurfaceVariant },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {category.article_count}{" "}
+                        {category.article_count === 1 ? "article" : "articles"}
+                      </Text>
+                    </View>
+                  </Pressable>
+                </Animated.View>
+              ))}
+            </View>
+          )}
         </Animated.View>
 
         {/* Still Need Help */}
-        <Animated.View
-          entering={FadeInUp.duration(500).delay(500)}
-          style={[
-            styles.contactCard,
-            { backgroundColor: theme.surfaceVariant },
-          ]}
-        >
-          <View
-            style={[
-              styles.contactIcon,
-              { backgroundColor: `${theme.primary}15` },
+        <Animated.View entering={FadeInUp.duration(500).delay(500)}>
+          <Pressable
+            onPress={() => router.push("/livechat")}
+            style={({ pressed }) => [
+              styles.contactCard,
+              {
+                backgroundColor: theme.surfaceVariant,
+                opacity: pressed ? 0.85 : 1,
+              },
             ]}
           >
-            <Ionicons
-              name="chatbubble-ellipses-outline"
-              size={24}
-              color={theme.primary}
-            />
-          </View>
-
-          <View style={styles.contactContent}>
-            <Text style={[styles.contactTitle, { color: theme.onSurface }]}>
-              Still need help?
-            </Text>
-
-            <Text
+            <View
               style={[
-                styles.contactSubtitle,
-                { color: theme.onSurfaceVariant },
+                styles.contactIcon,
+                { backgroundColor: `${theme.primary}15` },
               ]}
             >
-              Ask our AI assistant and get help with EchoStream.
-            </Text>
-          </View>
+              <Ionicons
+                name="chatbubble-ellipses-outline"
+                size={24}
+                color={theme.primary}
+              />
+            </View>
 
-          <Ionicons
-            name="arrow-forward-circle"
-            size={27}
-            color={theme.primary}
-          />
+            <View style={styles.contactContent}>
+              <Text style={[styles.contactTitle, { color: theme.onSurface }]}>
+                Still need help?
+              </Text>
+
+              <Text
+                style={[
+                  styles.contactSubtitle,
+                  { color: theme.onSurfaceVariant },
+                ]}
+              >
+                Ask our AI assistant and get help with EchoStream.
+              </Text>
+            </View>
+
+            <Ionicons
+              name="arrow-forward-circle"
+              size={27}
+              color={theme.primary}
+            />
+          </Pressable>
         </Animated.View>
 
         <View style={styles.bottomSpace} />
@@ -537,9 +565,7 @@ export default function HelpCenterScreen() {
         style={styles.chatbotWrapper}
       >
         <Pressable
-          onPress={() => {
-            console.log("Open AI help assistant");
-          }}
+          onPress={() => router.push("/livechat")}
           style={({ pressed }) => [
             styles.chatbotButton,
             {

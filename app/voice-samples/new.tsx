@@ -98,7 +98,7 @@ export default function AddVoiceSampleScreen() {
           hitSlop={12}
           style={[styles.backButton, { opacity: uploading ? 0.3 : 1 }]}
         >
-          <Ionicons name="arrow-back" size={22} color={theme.onSurface} />
+          <Ionicons name="chevron-back" size={22} color={theme.onSurface} />
         </Pressable>
         <Text style={[styles.headerTitle, { color: theme.onSurface }]}>
           Add Voice Sample

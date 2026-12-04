@@ -74,6 +74,7 @@ const GamerTTSMascot: React.FC = () => {
       animateBar(bar3, 6, 22, 290),
       animateBar(bar4, 4, 18, 200),
     ]).start();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const haloSpinDeg = haloRotate.interpolate({
@@ -261,6 +262,7 @@ export default function HomeScreen() {
         }),
       ])
     ).start();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (

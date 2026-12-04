@@ -1,4 +1,5 @@
 import { getSystemSounds } from "@/lib/api";
+import { ensurePreviewAudioMode } from "@/lib/audio-mode";
 import type { SystemSoundsResponse } from "@/lib/schema";
 import { createAudioPlayer, type AudioPlayer } from "expo-audio";
 import { create } from "zustand";
@@ -39,7 +40,7 @@ type SystemSoundState = {
   clearSystemSounds: () => void;
   clearError: () => void;
 
-  playPreview: (soundId: number, publicUrl: string) => void;
+  playPreview: (soundId: number, publicUrl: string) => Promise<void>;
   stopPreview: () => void;
   cleanup: () => void;
 };
@@ -50,6 +51,10 @@ export const useSystemSoundsStore = create<SystemSoundState>((set, get) => {
   let activeSubscription: { remove: () => void } | null = null;
 
   const stop = () => {
+    // Invalidate any request still awaiting the audio mode, so a stop/unmount
+    // cannot be followed by that request playing.
+    requestSeq += 1;
+
     const player = get().player;
     disposePlayer(player, activeSubscription ?? undefined);
     activeSubscription = null;
@@ -69,7 +74,9 @@ export const useSystemSoundsStore = create<SystemSoundState>((set, get) => {
       const { systemSounds, isLoading } = get();
 
       if (isLoading) return;
-      if (systemSounds && !force) return;
+      // An empty list is treated as "not loaded yet": sounds can be added
+      // after the screen mounted, and caching [] would hide them forever.
+      if (systemSounds?.length && !force) return;
 
       set({
         isLoading: true,
@@ -117,7 +124,7 @@ export const useSystemSoundsStore = create<SystemSoundState>((set, get) => {
       });
     },
 
-    playPreview: (soundId, publicUrl) => {
+    playPreview: async (soundId, publicUrl) => {
       const current = get();
 
       // Tapping the currently playing sound cancels it.
@@ -126,17 +133,22 @@ export const useSystemSoundsStore = create<SystemSoundState>((set, get) => {
         return;
       }
 
+      // Stop anything currently playing before starting a new one. `stop`
+      // also cancels any request that is still in flight.
+      stop();
       const myRequestId = ++requestSeq;
 
-      // Stop anything currently playing before starting a new one.
-      stop();
+      // Without this, iOS mutes previews while the ringer switch is silent.
+      await ensurePreviewAudioMode();
+
+      // A newer playPreview/stop call took over while we awaited the mode.
+      if (requestSeq !== myRequestId) return;
 
       try {
         const player = createAudioPlayer(publicUrl);
 
-        // A newer playPreview/stop call has taken over synchronously
-        // (shouldn't happen here since createAudioPlayer isn't async, but
-        // keep the guard for consistency with the voice-preview store).
+        // A newer playPreview/stop call has taken over synchronously —
+        // dispose this player instead of clobbering the active one.
         if (requestSeq !== myRequestId) {
           disposePlayer(player);
           return;

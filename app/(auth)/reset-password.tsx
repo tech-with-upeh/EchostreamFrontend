@@ -1,10 +1,10 @@
-import AuthShell from "@/components/AuthShell";
+import AuthShell, { useAuthKeyboardScroll } from "@/components/AuthShell";
 import { useAppTheme } from "@/hooks/use-theme-color";
 import { useAuthStore } from "@/store/auth.store";
 import { reportError } from "@/store/error.store";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { Easing, FadeInDown, FadeInUp, useAnimatedStyle, useSharedValue, withRepeat, withSpring, withTiming, ZoomIn } from "react-native-reanimated";
 
@@ -20,6 +20,9 @@ export default function ResetPasswordScreen() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const scrollToInput = useAuthKeyboardScroll();
+  const passwordRef = useRef<TextInput>(null);
+  const confirmRef = useRef<TextInput>(null);
   const isValid = password.length >= 8 && password === confirmPassword;
 
   const ctaScale = useSharedValue(1);
@@ -27,6 +30,7 @@ export default function ResetPasswordScreen() {
   const glowPulse = useSharedValue(0);
   useEffect(() => {
     glowPulse.value = withRepeat(withTiming(1, { duration: 1800, easing: Easing.inOut(Easing.ease) }), -1, true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const glowStyle = useAnimatedStyle(() => ({ shadowOpacity: 0.22 + glowPulse.value * 0.28 }));
 
@@ -54,12 +58,12 @@ export default function ResetPasswordScreen() {
         <Animated.Text entering={FadeInDown.duration(500).delay(230)} style={[styles.subtitle, { color: theme.onSurfaceVariant }]}>Choose a new password for{"\n"}<Text style={{ color: theme.onSurface, fontWeight: "600" }}>{email ?? "your account"}</Text></Animated.Text>
         <Animated.View entering={FadeInUp.duration(500).delay(280)} style={[styles.inputRow, { borderColor: theme.outline, backgroundColor: theme.surfaceVariant }]}>
           <Ionicons name="lock-closed-outline" size={18} color={theme.onSurfaceVariant} />
-          <TextInput placeholder="New Password" placeholderTextColor={theme.onSurfaceVariant} value={password} onChangeText={setPassword} secureTextEntry={!showPassword} autoFocus style={[styles.input, { color: theme.onSurface }]} />
+          <TextInput ref={passwordRef} onFocus={() => scrollToInput(passwordRef.current)} placeholder="New Password" placeholderTextColor={theme.onSurfaceVariant} value={password} onChangeText={setPassword} secureTextEntry={!showPassword} autoFocus style={[styles.input, { color: theme.onSurface }]} />
           <Pressable onPress={() => setShowPassword((v) => !v)} hitSlop={8}><Ionicons name={showPassword ? "eye-outline" : "eye-off-outline"} size={18} color={theme.onSurfaceVariant} /></Pressable>
         </Animated.View>
         <Animated.View entering={FadeInUp.duration(500).delay(330)} style={[styles.inputRow, { borderColor: theme.outline, backgroundColor: theme.surfaceVariant, marginBottom: 8 }]}>
           <Ionicons name="lock-closed-outline" size={18} color={theme.onSurfaceVariant} />
-          <TextInput placeholder="Confirm New Password" placeholderTextColor={theme.onSurfaceVariant} value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry={!showConfirmPassword} style={[styles.input, { color: theme.onSurface }]} />
+          <TextInput ref={confirmRef} onFocus={() => scrollToInput(confirmRef.current)} placeholder="Confirm New Password" placeholderTextColor={theme.onSurfaceVariant} value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry={!showConfirmPassword} style={[styles.input, { color: theme.onSurface }]} />
           <Pressable onPress={() => setShowConfirmPassword((v) => !v)} hitSlop={8}><Ionicons name={showConfirmPassword ? "eye-outline" : "eye-off-outline"} size={18} color={theme.onSurfaceVariant} /></Pressable>
         </Animated.View>
         <Animated.Text entering={FadeInDown.duration(300)} style={[styles.hint, { color: password && password.length < 8 ? "#E5484D" : theme.onSurfaceVariant }]}>At least 8 characters</Animated.Text>

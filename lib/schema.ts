@@ -10,6 +10,36 @@ export interface LiveStatus {
   error: string | null;
 }
 
+export type LiveSessionPhase =
+  | "idle"
+  | "starting"
+  | "connecting"
+  | "live"
+  | "stopping"
+  | "error";
+
+export type LiveFeedKind =
+  | "comment"
+  | "gift"
+  | "like"
+  | "follow"
+  | "test";
+
+export interface LiveFeedEvent {
+  /** Stable key for list rendering. */
+  key: string;
+  /** Backend event id, when present. */
+  id: string | null;
+  kind: LiveFeedKind;
+  username: string | null;
+  text: string;
+  gift: string | null;
+  count: number;
+  alertType: string;
+  phase: "start" | "play" | "end" | "error";
+  createdAt: number;
+}
+
 // PREFERENCES
 
 export type TtsProvider = "edge" | "fish" | string;
@@ -75,6 +105,25 @@ export interface Preferences {
   spam_max_requests_per_minute?: number;
 }
 
+//TIKTOK
+
+export interface TikTokProfile {
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  verified: boolean;
+}
+
+export interface TikTokLookupResponse {
+  profile: TikTokProfile;
+}
+
+export interface TikTokConnectResponse {
+  tiktok_username: string;
+  tt_image: string | null;
+  profile: TikTokProfile;
+}
+
 //DASHBOARD
 
 export interface UserProfile {
@@ -88,6 +137,114 @@ export interface UserProfile {
   trial_ends_at: string | null;
   tt_image: string | null;
   subscription_ends_at: string | null;
+  tiktok_username_changed_at: string | null;
+  can_change_tiktok_username: boolean;
+  tiktok_username_change_available_at: string | null;
+  /** Null until the first-run wizard is finished. */
+  onboarded_at: string | null;
+  /** Set when the wizard was skipped; the dashboard offers to finish it. */
+  onboarding_skipped_at: string | null;
+  /** First successful stream; hides the "Finish setting up" card. */
+  last_stream_at: string | null;
+}
+
+//BILLING
+
+export interface PaymentMethodDetails {
+  method: string | null;
+  brand: string | null;
+  last4: string | null;
+  bank: string | null;
+  card_type: string | null;
+}
+
+export interface SubscriptionManagement {
+  type: string;
+  plan: string;
+  interval: string;
+  payment_method: string;
+  payment_channel: string | null;
+  payment_method_details: PaymentMethodDetails;
+  subscription_ends_at: string | null;
+  can_cancel: boolean;
+  can_renew: boolean;
+  management_link: string | null;
+  subscription_status?: string;
+  link?: string | null;
+  subscription_code?: string;
+}
+
+export interface PaymentHistoryItem {
+  id: number;
+  payment_id: string;
+  receipt_number: string;
+  provider: string;
+  provider_reference: string;
+  billing_type: string;
+  method: string | null;
+  method_brand: string | null;
+  method_last4: string | null;
+  reference: string;
+  plan: string;
+  interval: string | null;
+  amount_minor: number | null;
+  currency: string;
+  usd_anchor_minor: number | null;
+  refunded_amount_minor: number | null;
+  refunded_at: string | null;
+  revoked_at: string | null;
+  status: string;
+  event: string;
+  paid_at: string | null;
+  created_at: string;
+}
+
+export interface AppNotification {
+  id: number;
+  type: string;
+  title: string;
+  body: string;
+  data: { screen?: string; reference?: string | null } | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationList {
+  items: AppNotification[];
+  total: number;
+  unread: number;
+  page: number;
+  per_page: number;
+}
+
+export interface PaymentHistoryResponse {
+  items: PaymentHistoryItem[];
+  total: number;
+  page: number;
+  per_page: number;
+}
+
+export interface PaymentReceiptResponse {
+  customer: { name: string; email: string };
+  payment: {
+    payment_id: string;
+    receipt_number: string;
+    provider: string;
+    provider_reference: string;
+    plan: string;
+    interval: string | null;
+    billing_type: string;
+    method: string | null;
+    amount_minor: number | null;
+    currency: string;
+    usd_anchor_minor: number | null;
+    refunded_amount_minor: number | null;
+    refunded_at: string | null;
+    status: string;
+    paid_at: string | null;
+  };
+  subscription: { starts_at: string | null; ends_at: string | null };
+  issued_at: string;
 }
 
 //VOICES
@@ -196,3 +353,94 @@ export type NotificationPreferenceResponse = {
   account_security_enabled: boolean;
   product_updates_enabled: boolean;
 };
+
+//HELP CENTER
+
+export interface HelpCategory {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  icon: string;
+  sort_order: number;
+  article_count: number;
+}
+
+export interface HelpArticleSummary {
+  id: number;
+  slug: string;
+  title: string;
+  excerpt: string | null;
+  icon: string | null;
+  category_slug: string;
+  category_title: string;
+  is_featured: boolean;
+}
+
+export interface HelpSearchResponse {
+  results: HelpArticleSummary[];
+  query: string;
+  total: number;
+}
+
+export interface HelpArticleResponse {
+  id: number;
+  category_id: number;
+  slug: string;
+  title: string;
+  excerpt: string | null;
+  content: string;
+  icon: string | null;
+  tags: string[];
+  search_keywords: string | null;
+  sort_order: number;
+  is_featured: boolean;
+  is_published: boolean;
+  category_slug: string;
+  category_title: string;
+  created_at: Date;
+  updated_at: Date;
+  published_at: Date | null;
+}
+
+// HELP CHAT / SUPPORT
+
+export interface HelpConversation {
+  id: string;
+  title: string | null;
+  status: "active" | "closed";
+  last_message_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HelpMessage {
+  id: number;
+  role: "user" | "assistant" | "system";
+  content: string;
+  model: string | null;
+  provider: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  latency_ms: number | null;
+  created_at: string;
+}
+
+export interface HelpConversationDetail extends HelpConversation {
+  messages: HelpMessage[];
+}
+
+export interface HelpSource {
+  id: number;
+  slug: string;
+  title: string;
+  category_slug: string;
+  category_title: string;
+}
+
+export interface HelpChatResponse {
+  user_message: HelpMessage;
+  assistant_message: HelpMessage;
+  sources: HelpSource[];
+  needs_human_support: boolean;
+}

@@ -1,6 +1,8 @@
 import {
   login as apiLogin,
   loginWithGoogle as apiLoginWithGoogle,
+  loginWithApple as apiLoginWithApple,
+  type AppleAuthPayload,
   logout as apiLogout,
   register as apiRegister,
   resendVerification as apiResendVerification,
@@ -9,15 +11,24 @@ import {
   persistAuthTokens,
   ResetPassword,
   restoreAuthSession,
+  setSessionExpiredHandler,
+  stopLive,
   verifyEmailCode,
   type RegisterResponse,
   type TokenResponse,
 } from "@/lib/api";
 import type { AuthResponse } from "@/lib/schema";
 import { useUserStore } from "@/store/user.store";
-import { reportError } from "@/store/error.store";
+import { reportError, useErrorStore } from "@/store/error.store";
 import { create } from "zustand";
+import { useCheckoutStore } from "./checkout.store";
+import { useGiftPreferencesStore } from "./giftpref.store";
+import { useLiveSessionStore } from "./livesession.store";
+import { useLiveStatusStore } from "./livestatus.store";
 import { usePreferencesStore } from "./preference.store";
+import { useUserSoundsStore } from "./usersound.store";
+import { useVoicePreviewStore } from "./voicepreview.store";
+import { isBiometricLockEnabled } from "./biometric.store";
 
 type AuthState = {
   isInitialized: boolean;
@@ -25,8 +36,9 @@ type AuthState = {
   isLoading: boolean;
   error: string | null;
   initialize: () => Promise<void>;
-  login: (email: string, password: string) => Promise<TokenResponse>;
+  login: (email: string, password: string, remember?: boolean) => Promise<TokenResponse>;
   loginWithGoogle: (idToken: string) => Promise<TokenResponse>;
+  loginWithApple: (payload: AppleAuthPayload) => Promise<TokenResponse>;
   register: (
     firstName: string,
     lastName: string,
@@ -46,8 +58,29 @@ type AuthState = {
   ) => Promise<TokenResponse & AuthResponse>;
   setSession: (tokens: TokenResponse) => Promise<void>;
   logout: () => Promise<void>;
+  /** Drops local state without calling the API (e.g. after account deletion). */
+  clearSession: () => void;
   clearError: () => void;
 };
+
+/**
+ * Everything that belongs to the signed-in account. Kept in one place so
+ * `logout` and `clearSession` cannot drift: on a shared device the next person
+ * must never see the previous user's custom sounds, gift alerts or purchase
+ * summary, and a still-running live session must not keep listening.
+ */
+function resetUserScopedState() {
+  useUserStore.getState().clearUser();
+  usePreferencesStore.getState().clearPreferences();
+  useUserSoundsStore.getState().clearUserSounds();
+  useGiftPreferencesStore.getState().clearGiftspref();
+  useCheckoutStore.getState().clearLastPurchase();
+  useLiveStatusStore.getState().clearLiveStatus();
+  useVoicePreviewStore.getState().cleanup();
+  // Diagnostic history can carry the previous account's errors and request
+  // details into the next person's "Report a problem" payload.
+  useErrorStore.getState().clearHistory();
+}
 
 export const useAuthStore = create<AuthState>((set) => ({
   isInitialized: false,
@@ -73,11 +106,14 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
-  login: async (email, password) => {
+  login: async (email, password, remember = true) => {
     set({ isLoading: true, error: null });
     try {
       const tokens = await apiLogin(email, password);
-      await persistAuthTokens(tokens);
+      // A biometric lock is pointless over a session that dies with the
+      // process, so enabling it forces persistence whatever the checkbox says.
+      const persist = remember || (await isBiometricLockEnabled());
+      await persistAuthTokens(tokens, { persist });
       set({ isAuthenticated: true });
       return tokens;
     } catch (error) {
@@ -106,6 +142,28 @@ export const useAuthStore = create<AuthState>((set) => ({
           error instanceof Error
             ? error.message
             : "Unable to log in with Google.",
+        isAuthenticated: false,
+      });
+      throw error;
+    } finally {
+      set({ isLoading: false });
+    }
+  },
+
+  loginWithApple: async (payload) => {
+    set({ isLoading: true, error: null });
+    try {
+      const tokens = await apiLoginWithApple(payload);
+      await persistAuthTokens(tokens);
+      set({ isAuthenticated: true });
+      return tokens;
+    } catch (error) {
+      reportError(error, "Unable to sign in with Apple.");
+      set({
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unable to sign in with Apple.",
         isAuthenticated: false,
       });
       throw error;
@@ -224,6 +282,15 @@ export const useAuthStore = create<AuthState>((set) => ({
   logout: async () => {
     set({ isLoading: true, error: null });
     try {
+      // End a running live session before the tokens are revoked: tear the
+      // local side down immediately (socket, audio, background keep-alive) and
+      // ask the server to stop it best-effort. A slow stop must not block
+      // logout, so it is deliberately not awaited.
+      const live = useLiveSessionStore.getState();
+      if (live.phase !== "idle") {
+        live.resetLocalSession();
+        void stopLive().catch(() => {});
+      }
       await apiLogout();
     } catch (error) {
       reportError(error, "Unable to log out.");
@@ -232,11 +299,29 @@ export const useAuthStore = create<AuthState>((set) => ({
       });
     } finally {
       clearAuthTokens();
-      useUserStore.getState().clearUser();
-      usePreferencesStore.getState().clearPreferences();
+      useLiveSessionStore.getState().resetLocalSession();
+      resetUserScopedState();
       set({ isAuthenticated: false, isLoading: false });
     }
   },
 
+  clearSession: () => {
+    clearAuthTokens();
+    // No server call here: this runs after account deletion or a rejected
+    // session, when the token is already useless.
+    useLiveSessionStore.getState().resetLocalSession();
+    resetUserScopedState();
+    set({ isAuthenticated: false, isLoading: false, error: null });
+  },
+
   clearError: () => set({ error: null }),
 }));
+
+// The API layer cannot import this store (require cycle), so a rejected
+// refresh token is reported through this callback. Tear down the in-memory
+// session and everything cached for that user; the root guard then redirects
+// to login.
+setSessionExpiredHandler(() => {
+  useAuthStore.getState().clearSession();
+  reportError("Your session expired. Please sign in again.");
+});

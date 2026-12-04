@@ -1,9 +1,11 @@
 import { useAppTheme } from "@/hooks/use-theme-color";
 import { useErrorStore, type AppError } from "@/store/error.store";
 import { Ionicons } from "@expo/vector-icons";
-import React from "react";
+import React, { useState } from "react";
 import {
+  Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -35,6 +37,7 @@ export default function ErrorOverlay() {
   const { theme } = useAppTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   if (errors.length === 0) return null;
 
@@ -54,6 +57,9 @@ export default function ErrorOverlay() {
     >
       {errors.map((err) => {
         const accent = COLORS[err.severity];
+        const expanded = expandedId === err.id;
+        const canExpand =
+          __DEV__ && !!err.detail && err.detail !== err.message;
 
         return (
           <Animated.View
@@ -130,7 +136,7 @@ export default function ErrorOverlay() {
                       lineHeight: size.font * 1.4,
                     },
                   ]}
-                  numberOfLines={isTablet ? 3 : 2}
+                  numberOfLines={expanded ? undefined : isTablet ? 3 : 2}
                 >
                   {err.message}
                 </Text>
@@ -159,6 +165,40 @@ export default function ErrorOverlay() {
                   />
                 </Pressable>
               </View>
+
+              {canExpand && (
+                <Pressable
+                  onPress={() => setExpandedId(expanded ? null : err.id)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  style={[styles.detailsToggle, { paddingHorizontal: size.padH }]}
+                >
+                  <Text style={[styles.detailsToggleText, { color: accent }]}>
+                    {expanded ? "Hide details" : "Show details"}
+                  </Text>
+                </Pressable>
+              )}
+
+              {canExpand && expanded && (
+                <ScrollView
+                  style={[styles.detailsBox, { borderTopColor: accent + "33" }]}
+                  contentContainerStyle={[
+                    styles.detailsContent,
+                    { paddingHorizontal: size.padH },
+                  ]}
+                  showsVerticalScrollIndicator
+                >
+                  <Text
+                    selectable
+                    style={[
+                      styles.detailsText,
+                      { color: theme.onSurfaceVariant },
+                    ]}
+                  >
+                    {err.detail}
+                  </Text>
+                </ScrollView>
+              )}
             </View>
           </Animated.View>
         );
@@ -234,6 +274,30 @@ const styles = StyleSheet.create({
     flex: 1,
     fontWeight: "600",
     letterSpacing: 0.1,
+  },
+  detailsToggle: {
+    alignSelf: "flex-end",
+    paddingBottom: 10,
+  },
+  detailsToggleText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  detailsBox: {
+    maxHeight: 220,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  detailsContent: {
+    paddingVertical: 10,
+  },
+  detailsText: {
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: Platform.select({
+      ios: "Courier",
+      android: "monospace",
+      default: "Courier",
+    }),
   },
   closeBtn: {
     alignItems: "center",

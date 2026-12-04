@@ -1,7 +1,7 @@
 import { getUserSounds, uploadSound } from "@/lib/api";
+import { ensurePreviewAudioMode } from "@/lib/audio-mode";
 import type { SystemSound, UserSoundUploadResponse } from "@/lib/schema";
 import { createAudioPlayer, type AudioPlayer } from "expo-audio";
-import { File, Paths } from "expo-file-system";
 import { create } from "zustand";
 
 // Bumped on every playPreview call; lets a resolved-but-stale call detect
@@ -27,33 +27,6 @@ function disposePlayer(
   }
 }
 
-function cachedFileFor(soundId: number) {
-  return new File(Paths.cache, `user-sound-${soundId}.mp3`);
-}
-
-// Download once, then always play from disk. Not performant to hit the
-// storage server on every preview/alert trigger for a file that never
-// changes once uploaded.
-async function ensureLocalFile(
-  soundId: number,
-  publicUrl: string,
-): Promise<string> {
-  const file = cachedFileFor(soundId);
-  if (file.exists) return file.uri;
-
-  const downloaded = await File.downloadFileAsync(publicUrl, file);
-  return downloaded.uri;
-}
-
-async function evictCachedFile(soundId: number) {
-  try {
-    const file = cachedFileFor(soundId);
-    if (file.exists) file.delete();
-  } catch {
-    // best-effort — a missing/locked file here isn't worth surfacing
-  }
-}
-
 type UserSoundState = {
   userSounds: SystemSound[] | null;
   isLoading: boolean;
@@ -75,8 +48,8 @@ type UserSoundState = {
   playPreview: (soundId: number, publicUrl: string) => Promise<void>;
   stopPreview: () => void;
 
-  // Call when a sound is deleted/replaced server-side so its local
-  // cache file doesn't linger as an orphan.
+  // Call when a sound is deleted/replaced server-side; stops it if it is
+  // currently playing so a removed row can't keep making noise.
   evictSound: (soundId: number) => Promise<void>;
 
   clearUserSounds: () => void;
@@ -90,6 +63,10 @@ export const useUserSoundsStore = create<UserSoundState>((set, get) => {
   let activeSubscription: { remove: () => void } | null = null;
 
   const stop = () => {
+    // Invalidate any request still awaiting the audio mode, so a stop/unmount
+    // cannot be followed by that request playing.
+    requestSeq += 1;
+
     const player = get().player;
     disposePlayer(player, activeSubscription ?? undefined);
     activeSubscription = null;
@@ -113,7 +90,9 @@ export const useUserSoundsStore = create<UserSoundState>((set, get) => {
       const { userSounds, isLoading } = get();
 
       if (isLoading) return;
-      if (userSounds && !force) return;
+      // An empty list is treated as "not loaded yet": sounds can be uploaded
+      // after the screen mounted, and caching [] would hide them forever.
+      if (userSounds?.length && !force) return;
 
       set({ isLoading: true, error: null });
 
@@ -165,8 +144,7 @@ export const useUserSoundsStore = create<UserSoundState>((set, get) => {
     playPreview: async (soundId, publicUrl) => {
       const current = get();
 
-      // Tapping the currently playing OR currently loading (downloading)
-      // sound cancels it.
+      // Tapping the currently playing (or still starting) sound cancels it.
       if (
         current.playingSoundId === soundId ||
         current.loadingSoundId === soundId
@@ -175,28 +153,23 @@ export const useUserSoundsStore = create<UserSoundState>((set, get) => {
         return;
       }
 
-      const myRequestId = ++requestSeq;
-
-      // Stop anything currently playing/loading before starting a new one.
+      // Stop anything currently playing before starting a new one. `stop`
+      // also cancels any request that is still in flight.
       stop();
+      const myRequestId = ++requestSeq;
       set({ player: null, playingSoundId: null, loadingSoundId: soundId });
 
-      let localUri: string;
-      try {
-        localUri = await ensureLocalFile(soundId, publicUrl);
-      } catch (error) {
-        if (requestSeq === myRequestId) {
-          set({ player: null, loadingSoundId: null, playingSoundId: null });
-        }
-        throw error;
-      }
+      // Without this, iOS mutes previews while the ringer switch is silent.
+      await ensurePreviewAudioMode();
 
-      // A newer playPreview/stop call has taken over while we awaited the
-      // download — don't touch state, don't create a player.
+      // A newer playPreview/stop call took over while we awaited the mode.
       if (requestSeq !== myRequestId) return;
 
       try {
-        const player = createAudioPlayer(localUri);
+        // Stream straight from storage instead of downloading first: this is
+        // the same path live alerts use, and a failed/partial download used
+        // to leave the preview silent with no error the user could see.
+        const player = createAudioPlayer(publicUrl);
 
         set({ player, loadingSoundId: null, playingSoundId: soundId });
 
@@ -243,7 +216,6 @@ export const useUserSoundsStore = create<UserSoundState>((set, get) => {
       ) {
         stop();
       }
-      await evictCachedFile(soundId);
     },
 
     clearUserSounds: () => {

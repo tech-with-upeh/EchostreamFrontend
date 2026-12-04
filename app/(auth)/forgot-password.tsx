@@ -1,10 +1,10 @@
-import AuthShell from "@/components/AuthShell";
+import AuthShell, { useAuthKeyboardScroll } from "@/components/AuthShell";
 import { useAppTheme } from "@/hooks/use-theme-color";
 import { useAuthStore } from "@/store/auth.store";
 import { reportError } from "@/store/error.store";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import Animated, { Easing, FadeInDown, FadeInUp, useAnimatedStyle, useSharedValue, withRepeat, withSpring, withTiming, ZoomIn } from "react-native-reanimated";
 
@@ -14,6 +14,8 @@ export default function ForgotPasswordScreen() {
   const { theme } = useAppTheme();
   const router = useRouter();
   const forgotPassword = useAuthStore((state) => state.forgotPassword);
+  const scrollToInput = useAuthKeyboardScroll();
+  const emailRef = useRef<TextInput>(null);
   const isLoading = useAuthStore((state) => state.isLoading);
   const [email, setEmail] = useState("");
   const isValid = email.includes("@") && email.includes(".");
@@ -23,6 +25,7 @@ export default function ForgotPasswordScreen() {
   const glowPulse = useSharedValue(0);
   useEffect(() => {
     glowPulse.value = withRepeat(withTiming(1, { duration: 1800, easing: Easing.inOut(Easing.ease) }), -1, true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const glowStyle = useAnimatedStyle(() => ({ shadowOpacity: 0.22 + glowPulse.value * 0.28 }));
 
@@ -31,7 +34,7 @@ export default function ForgotPasswordScreen() {
     const normalizedEmail = email.trim().toLowerCase();
     try {
       const result = await forgotPassword(normalizedEmail);
-      if (result.status != "success") {
+      if (result.status !== "success") {
         reportError("Please enter a valid email address.");
         return;
       }
@@ -51,7 +54,7 @@ export default function ForgotPasswordScreen() {
         <Animated.Text entering={FadeInDown.duration(500).delay(230)} style={[styles.subtitle, { color: theme.onSurfaceVariant }]}>No worries — enter your email and we&apos;ll{"\n"}send you a code to reset it.</Animated.Text>
         <Animated.View entering={FadeInUp.duration(500).delay(300)} style={[styles.inputRow, { borderColor: theme.outline, backgroundColor: theme.surfaceVariant }]}>
           <Ionicons name="mail-outline" size={18} color={theme.onSurfaceVariant} />
-          <TextInput placeholder="Email Address" placeholderTextColor={theme.onSurfaceVariant} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoFocus style={[styles.input, { color: theme.onSurface }]} />
+          <TextInput ref={emailRef} onFocus={() => scrollToInput(emailRef.current)} placeholder="Email Address" placeholderTextColor={theme.onSurfaceVariant} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoFocus style={[styles.input, { color: theme.onSurface }]} />
         </Animated.View>
         <Animated.View entering={FadeInUp.duration(500).delay(360)} style={[styles.buttonWrapper, { shadowColor: theme.primary }, glowStyle]}>
           <Pressable onPress={handleSendCode} disabled={!isValid || isLoading} onPressIn={() => (ctaScale.value = withSpring(0.96, SPRING))} onPressOut={() => (ctaScale.value = withSpring(1, SPRING))}>

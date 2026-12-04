@@ -3,6 +3,15 @@
     "name": "echostream",
     "slug": "echostream",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/df174827-f749-4ccd-8dd4-96dbb53f2fb1",
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "echostream",
@@ -11,9 +20,14 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.utechit.echostreams",
+      "buildNumber": "1",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
-      }
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIBackgroundModes": [
+          "audio"
+        ]
+      },
+      "usesAppleSignIn": true
     },
     "android": {
       "adaptiveIcon": {
@@ -46,11 +60,27 @@
         }
       ],
       "expo-font",
-      "@react-native-google-signin/google-signin",
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.157012268191-r55cve7ueiv9rvo3kmg1b285u1uccjtt"
+        }
+      ],
       "expo-audio",
       "expo-secure-store",
       "expo-asset",
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID to unlock the app."
+        }
+      ],
+      "@sentry/react-native",
+      "expo-apple-authentication",
+      "expo-iap",
+      "./plugins/with-xcode27-podfix",
+      "./plugins/with-uiscene"
     ],
     "experiments": {
       "typedRoutes": true,

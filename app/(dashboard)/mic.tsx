@@ -3,7 +3,7 @@ import { Skeleton } from "@/components/common/Skeleton";
 import Stepper from "@/components/common/Stepper";
 import ToggleRow from "@/components/common/ToggleRow";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { getClonedVoice, updatePreferences } from "@/lib/api";
+import { ApiError, getClonedVoice, updatePreferences } from "@/lib/api";
 import type { AllowedUserType, ClonedVoice, Preferences } from "@/lib/schema";
 import { reportError } from "@/store/error.store";
 import { usePreferencesStore } from "@/store/preference.store";
@@ -11,6 +11,7 @@ import { useUserStore } from "@/store/user.store";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useFocusEffect, useRouter } from "expo-router";
+import { useTranslation } from "react-i18next";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Dimensions,
@@ -49,10 +50,7 @@ const toAllowedArray = (u: AllowedUsersState): AllowedUserType[] => {
 };
 
 // Placeholder the backend swaps for the comment text. Change if yours differs.
-const COMMENT_TOKEN = "{comment}";
 const DEFAULT_COMMENT_TEMPLATE = "{user} said {comment}";
-const buildTemplate = (enabled: boolean, prefix: string) =>
-  enabled && prefix.trim() ? `${prefix.trim()}` : COMMENT_TOKEN;
 
 const parseWords = (s: string) =>
   s
@@ -62,6 +60,7 @@ const parseWords = (s: string) =>
 
 export default function MicScreen() {
   const { theme } = useAppTheme();
+  const { t } = useTranslation();
   const router = useRouter();
 
   const user = useUserStore((state) => state.user);
@@ -93,13 +92,14 @@ export default function MicScreen() {
   const [blockRepeats, setBlockRepeats] = useState(true);
   const [autoMute, setAutoMute] = useState(false);
 
-  /* ------------------------------ Cloned voice ------------------------------ */
+  /* ------------------------------ t("mic.clonedVoice") ------------------------------ */
 
   const [clonedVoice, setClonedVoice] = useState<ClonedVoice | null>(null);
-  const [loadingCloned, setLoadingCloned] = useState(true);
+  // Non-Pro users can never have a cloned voice, so don't start in a loading state.
+  const [loadingCloned, setLoadingCloned] = useState(isPro);
   const [switchingVoice, setSwitchingVoice] = useState(false);
 
-  // Cloned voice avatar mirrors the user's tt_image (cloning never sets coverimage)
+  // t("mic.clonedVoice") avatar mirrors the user's tt_image (cloning never sets coverimage)
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [avatarLoading, setAvatarLoading] = useState(false);
 
@@ -108,36 +108,51 @@ export default function MicScreen() {
     setAvatarLoading(!!user?.tt_image);
   }, [user?.tt_image]);
 
-  const loadClonedVoice = useCallback(async () => {
-    try {
-      const voices = await getClonedVoice();
-      // Only one cloned voice per user, so take the first
-      setClonedVoice(voices[0] ?? null);
-    } catch (err) {
-      reportError("Failed to load cloned voice: " + err);
-    }
-  }, []);
+  const loadClonedVoice = useCallback(
+    async (shouldApply?: () => boolean) => {
+      const apply = shouldApply ?? (() => true);
+
+      // Cloning is a Pro feature; the server rejects everyone else with a 403.
+      // Don't ask for data the plan can't have.
+      if (!isPro) {
+        if (apply()) {
+          setClonedVoice(null);
+          setLoadingCloned(false);
+        }
+        return;
+      }
+
+      try {
+        const voices = await getClonedVoice();
+        // Only one cloned voice per user, so take the first
+        if (apply()) setClonedVoice(voices[0] ?? null);
+      } catch (err) {
+        // 403 = plan gate, 404 = nothing cloned yet. Neither is a failure to report.
+        if (
+          err instanceof ApiError &&
+          (err.status === 403 || err.status === 404)
+        ) {
+          if (apply()) setClonedVoice(null);
+          return;
+        }
+        reportError(err, "Failed to load cloned voice.", "mic.clonedVoice");
+      } finally {
+        if (apply()) setLoadingCloned(false);
+      }
+    },
+    [isPro],
+  );
 
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
 
-      (async () => {
-        setLoadingCloned(true);
-        try {
-          const voices = await getClonedVoice();
-          if (!cancelled) setClonedVoice(voices[0] ?? null);
-        } catch (err) {
-          reportError("Failed to load cloned voice: " + err);
-        } finally {
-          if (!cancelled) setLoadingCloned(false);
-        }
-      })();
+      void loadClonedVoice(() => !cancelled);
 
       return () => {
         cancelled = true;
       };
-    }, []),
+    }, [loadClonedVoice]),
   );
 
   // Switch state comes from saved preferences, so it's always accurate
@@ -404,7 +419,7 @@ export default function MicScreen() {
           style={styles.headerIcon}
         />
         <Text style={[styles.headerTitle, { color: theme.onSurface }]}>
-          Mic & Safety
+          {t("mic.title")}
         </Text>
         <View style={{ width: 19 }} />
       </Animated.View>
@@ -426,7 +441,7 @@ export default function MicScreen() {
           entering={FadeInUp.duration(450).delay(100)}
           style={[styles.sectionLabel, { color: theme.onSurfaceVariant }]}
         >
-          Voice Cloning
+          {t("mic.voiceCloning")}
         </Animated.Text>
         <Animated.View
           entering={FadeInUp.duration(500).delay(140)}
@@ -512,7 +527,7 @@ export default function MicScreen() {
                             { color: theme.onSurfaceVariant },
                           ]}
                         >
-                          Cloned voice
+                          {t("mic.clonedVoice")}
                         </Text>
                       </View>
                       <Switch
@@ -546,7 +561,7 @@ export default function MicScreen() {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.cloneTitle, { color: theme.onSurface }]}>
-                    {clonedVoice ? "Clone a New Voice" : "Clone Your Voice"}
+                    {t(clonedVoice ? "mic.cloneNew" : "mic.cloneTitle")}
                   </Text>
                   <Text
                     style={[
@@ -554,9 +569,7 @@ export default function MicScreen() {
                       { color: theme.onSurfaceVariant },
                     ]}
                   >
-                    {clonedVoice
-                      ? "Recording a new sample will replace your current cloned voice."
-                      : "Record a short sample and let AI speak in your own voice."}
+                    {t(clonedVoice ? "mic.cloneReplaceBody" : "mic.cloneBody")}
                   </Text>
                 </View>
               </View>
@@ -576,7 +589,7 @@ export default function MicScreen() {
                 <Text
                   style={[styles.recordButtonText, { color: theme.buttonText }]}
                 >
-                  {clonedVoice ? "Record New Sample" : "Record Voice Sample"}
+                  {t(clonedVoice ? "mic.recordNew" : "mic.recordSample")}
                 </Text>
               </Pressable>
             </>
@@ -600,13 +613,13 @@ export default function MicScreen() {
                       { color: theme.onSurfaceVariant },
                     ]}
                   >
-                    Record a short sample and let AI speak in your own voice.
+                    {t("mic.cloneBody")}
                   </Text>
                 </View>
               </View>
               <View style={styles.premiumBannerWrapper}>
                 <PremiumBanner
-                  title="Clone your own voice with Premium!"
+                  title={t("mic.cloneWithPro")}
                   onPress={() => router.push("/pricing")}
                 />
               </View>
@@ -619,7 +632,7 @@ export default function MicScreen() {
           entering={FadeInUp.duration(450).delay(180)}
           style={[styles.sectionLabel, { color: theme.onSurfaceVariant }]}
         >
-          Sound Prefix
+          {t("mic.soundPrefix")}
         </Animated.Text>
         <Animated.View
           entering={FadeInUp.duration(500).delay(220)}
@@ -633,8 +646,8 @@ export default function MicScreen() {
                 color={theme.onSurfaceVariant}
               />
             }
-            label="Add Prefix Before Speech"
-            subtitle="Announce who triggered the message"
+            label={t("mic.addPrefix")}
+            subtitle={t("mic.addPrefixBody")}
             value={prefixEnabled}
             onValueChange={onPrefixEnabled}
           />
@@ -680,35 +693,35 @@ export default function MicScreen() {
           entering={FadeInUp.duration(450).delay(260)}
           style={[styles.sectionLabel, { color: theme.onSurfaceVariant }]}
         >
-          Who Can Trigger Voice Replies
+          {t("mic.whoCanTrigger")}
         </Animated.Text>
         <Animated.View
           entering={FadeInUp.duration(500).delay(300)}
           style={cardStyle}
         >
           <ToggleRow
-            label="All Users"
+            label={t("mic.allUsers")}
             value={allowedUsers.allUsers}
             onValueChange={() => toggleAllowedUser("allUsers")}
             bold
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <ToggleRow
-            label="Subscribers"
+            label={t("mic.subscribers")}
             value={allowedUsers.subscribers}
             onValueChange={() => toggleAllowedUser("subscribers")}
             disabled={allowedUsers.allUsers}
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <ToggleRow
-            label="Moderators"
+            label={t("mic.moderators")}
             value={allowedUsers.moderators}
             onValueChange={() => toggleAllowedUser("moderators")}
             disabled={allowedUsers.allUsers}
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <ToggleRow
-            label="Team Members"
+            label={t("mic.teamMembers")}
             value={allowedUsers.teamMembers}
             onValueChange={() => toggleAllowedUser("teamMembers")}
             disabled={allowedUsers.allUsers}
@@ -720,14 +733,14 @@ export default function MicScreen() {
           entering={FadeInUp.duration(450).delay(340)}
           style={[styles.sectionLabel, { color: theme.onSurfaceVariant }]}
         >
-          Restrict Comments
+          {t("mic.restrictComments")}
         </Animated.Text>
         <Animated.View
           entering={FadeInUp.duration(500).delay(380)}
           style={cardStyle}
         >
           <Stepper
-            label="Minimum Account Age"
+            label={t("mic.minAccountAge")}
             value={minAccountAgeDays}
             onChange={onMinAge}
             min={0}
@@ -744,8 +757,8 @@ export default function MicScreen() {
                 color={theme.onSurfaceVariant}
               />
             }
-            label="Blocked Words List"
-            subtitle="Comments containing these are ignored"
+            label={t("mic.blockedWords")}
+            subtitle={t("mic.blockedWordsBody")}
             value={blockedWordsEnabled}
             onValueChange={onBlockedEnabled}
           />
@@ -753,7 +766,7 @@ export default function MicScreen() {
             <TextInput
               value={blockedWords}
               onChangeText={onBlockedWords}
-              placeholder="word1, word2, word3"
+              placeholder={t("mic.blockedWordsPlaceholder")}
               placeholderTextColor={theme.onSurfaceVariant}
               autoCapitalize="none"
               style={[
@@ -773,7 +786,7 @@ export default function MicScreen() {
             style={styles.manageRow}
           >
             <Text style={[styles.manageRowText, { color: theme.onSurface }]}>
-              Manage Muted Users
+              {t("mic.manageMuted")}
             </Text>
             <Ionicons
               name="chevron-forward"
@@ -788,7 +801,7 @@ export default function MicScreen() {
           entering={FadeInUp.duration(450).delay(420)}
           style={[styles.sectionLabel, { color: theme.onSurfaceVariant }]}
         >
-          Spam Protection
+          {t("mic.spamProtection")}
         </Animated.Text>
         <Animated.View
           entering={FadeInUp.duration(500).delay(460)}
@@ -802,14 +815,14 @@ export default function MicScreen() {
                 color={theme.onSurfaceVariant}
               />
             }
-            label="Enable Spam Protection"
+            label={t("mic.enableSpam")}
             value={spamProtection}
             onValueChange={onSpamProtection}
             bold
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <Stepper
-            label="Cooldown Between Requests"
+            label={t("mic.cooldown")}
             value={cooldown}
             onChange={onCooldown}
             min={0}
@@ -820,7 +833,7 @@ export default function MicScreen() {
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <Stepper
-            label="Max Requests / Minute"
+            label={t("mic.maxRequests")}
             value={maxPerMinute}
             onChange={onMaxPerMinute}
             min={1}
@@ -830,8 +843,8 @@ export default function MicScreen() {
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <ToggleRow
-            label="Block Repeated Words"
-            subtitle="Ignore identical requests sent back-to-back"
+            label={t("mic.blockRepeated")}
+            subtitle={t("mic.blockRepeatedBody")}
             value={blockRepeats}
             onValueChange={onBlockRepeats}
             disabled={!spamProtection}
@@ -845,8 +858,8 @@ export default function MicScreen() {
                 color={theme.onSurfaceVariant}
               />
             }
-            label="Auto-Mute Repeat Offenders"
-            subtitle="Temporarily mute users who trip spam limits"
+            label={t("mic.autoMute")}
+            subtitle={t("mic.autoMuteBody")}
             value={autoMute}
             onValueChange={onAutoMute}
             disabled={!spamProtection}

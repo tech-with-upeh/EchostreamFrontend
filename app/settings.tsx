@@ -1,15 +1,36 @@
 import { Skeleton } from "@/components/common/Skeleton";
 import ToggleRow from "@/components/common/ToggleRow";
+import LegalMarkdown from "@/components/legal/LegalMarkdown";
 import SettingsRow from "@/components/settings/Settingsrow";
+import {
+  currentLanguage,
+  setLanguage,
+  SUPPORTED_LANGUAGES,
+} from "@/lib/i18n";
 import UpgradeToProCard from "@/components/Upgradetoprocard";
+import { TikTokConfirmContent } from "@/components/dashboard/ttconfirm";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { getNotifPrefrence, putNotifPreference } from "@/lib/api";
+import {
+  ApiError,
+  getNotifPrefrence,
+  getPrivacyPolicy,
+  getTermsOfService,
+  putNotifPreference,
+} from "@/lib/api";
 import { NotificationPreferenceResponse } from "@/lib/schema";
 import { registerForPushNotificationsAsync } from "@/lib/usePushNotifications";
+import { useTranslation } from "react-i18next";
 import { clearVoicePreviewCache } from "@/lib/voice";
+import {
+  connectTikTokProfile,
+  lookupTikTokProfile,
+  type TikTokLookupResult,
+} from "@/lib/tiktok";
 
 import { useAuthStore } from "@/store/auth.store";
-import { reportError, reportInfo } from "@/store/error.store";
+import { useBiometricStore } from "@/store/biometric.store";
+import { reportError } from "@/store/error.store";
+import { usePreferencesStore } from "@/store/preference.store";
 import { useUserStore } from "@/store/user.store";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import Constants from "expo-constants";
@@ -22,6 +43,7 @@ import {
   Dimensions,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -45,15 +67,39 @@ import {
 
 const { width, height } = Dimensions.get("window");
 const DESTRUCTIVE = "#FF5C5C";
-const MENU_ITEMS: { icon: keyof typeof Ionicons.glyphMap; label: string }[] = [
-  { icon: "logo-tiktok", label: "Connect TikTok" },
-  { icon: "notifications-outline", label: "Notifications" },
-  { icon: "shield-checkmark-outline", label: "Account & Security" },
-  { icon: "star-outline", label: "Billing & Subscriptions" },
-  { icon: "headset-outline", label: "Support" },
-  { icon: "document-text-outline", label: "Terms of Service" },
+
+function formatBillingDate(value: string | null | undefined) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+const MENU_ITEMS: {
+  icon: keyof typeof Ionicons.glyphMap;
+  /** Stable id: also the ``activeSheet`` value. Not shown to the user. */
+  label: string;
+  /** Translation key; falls back to the English source when missing. */
+  labelKey?: string;
+}[] = [
+  { icon: "logo-tiktok", label: "Connect TikTok", labelKey: "settings.connectTiktok" },
+  { icon: "notifications-outline", label: "Notifications", labelKey: "settings.notifications" },
+  { icon: "shield-checkmark-outline", label: "Account & Security", labelKey: "settings.accountSecurity" },
+  { icon: "star-outline", label: "Billing & Subscriptions", labelKey: "settings.billing" },
+  { icon: "headset-outline", label: "Support", labelKey: "settings.support" },
+  { icon: "lock-closed-outline", label: "Privacy Policy", labelKey: "settings.privacy" },
+  { icon: "document-text-outline", label: "Terms of Service", labelKey: "settings.terms" },
   { icon: "globe-outline", label: "Language" },
 ];
+const LANGUAGE_KEY_NAMES = {
+  en: "english",
+  fr: "french",
+  es: "spanish",
+  de: "german",
+} as const;
 const APP_VERSION = Constants.expoConfig?.version ?? "1.0.0";
 type SheetType =
   | "Connect TikTok"
@@ -61,10 +107,10 @@ type SheetType =
   | "Account & Security"
   | "Billing & Subscriptions"
   | "Support"
+  | "Privacy Policy"
   | "Terms of Service"
   | "Language"
   | null;
-type ChangePasswordStep = "idle" | "otp" | "password" | "success";
 
 /* --------------------------------------------------------------------------
  * Generic serialized save queue.
@@ -124,49 +170,6 @@ function useSaveQueue<T extends object>(
 
   return { queueSave, flush, enqueue };
 }
-
-type SwitchProps = {
-  value: boolean;
-  onValueChange: (value: boolean) => void;
-  trackColor: { false: string; true: string };
-  thumbColor: string;
-};
-function ToggleSwitch({
-  value,
-  onValueChange,
-  trackColor,
-  thumbColor,
-}: SwitchProps) {
-  return (
-    <Pressable
-      onPress={() => onValueChange(!value)}
-      style={({ pressed }) => [
-        styles.switchTrack,
-        {
-          backgroundColor: value ? trackColor.true : trackColor.false,
-          opacity: pressed ? 0.7 : 1,
-        },
-      ]}
-    >
-      <View
-        style={[
-          styles.switchThumb,
-          {
-            backgroundColor: thumbColor,
-            transform: [{ translateX: value ? 18 : 2 }],
-          },
-        ]}
-      />
-    </Pressable>
-  );
-}
-type ToggleRowProps = {
-  icon: keyof typeof Ionicons.glyphMap;
-  title: string;
-  description?: string;
-  value: boolean;
-  onValueChange: (value: boolean) => void;
-};
 
 type ActionRowProps = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -229,7 +232,10 @@ function ActionRow({
   );
 }
 type SheetOptionProps = {
-  icon: keyof typeof Ionicons.glyphMap;
+  /** Ignored when ``leading`` is set. */
+  icon?: keyof typeof Ionicons.glyphMap;
+  /** Custom left-hand element, e.g. a country flag. */
+  leading?: React.ReactNode;
   title: string;
   description?: string;
   selected?: boolean;
@@ -237,6 +243,7 @@ type SheetOptionProps = {
 };
 function SheetOption({
   icon,
+  leading,
   title,
   description,
   selected = false,
@@ -258,11 +265,13 @@ function SheetOption({
       <View
         style={[styles.optionIcon, { backgroundColor: theme.surfaceVariant }]}
       >
-        <Ionicons
-          name={icon}
-          size={20}
-          color={selected ? theme.primary : theme.onSurface}
-        />
+        {leading ?? (
+          <Ionicons
+            name={icon ?? "ellipse-outline"}
+            size={20}
+            color={selected ? theme.primary : theme.onSurface}
+          />
+        )}
       </View>
       <View style={styles.optionContent}>
         <Text style={[styles.optionTitle, { color: theme.onSurface }]}>
@@ -404,39 +413,200 @@ function BottomSheet({
   );
 }
 
+type LegalSheetProps = {
+  visible: boolean;
+  title: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  onClose: () => void;
+  onRetry: () => void;
+  loading: boolean;
+  error: boolean;
+  content: string | null;
+  loadingLabel: string;
+  errorTitle: string;
+};
+
+/**
+ * Shared sheet for Apple's 3.1.2 legal links (Privacy Policy, Terms of Service).
+ * Both documents come from the API as Markdown and render through LegalMarkdown.
+ */
+function LegalSheet({
+  visible,
+  title,
+  icon,
+  onClose,
+  onRetry,
+  loading,
+  error,
+  content,
+  loadingLabel,
+  errorTitle,
+}: LegalSheetProps) {
+  const { theme } = useAppTheme();
+
+  return (
+    <BottomSheet
+      visible={visible}
+      title={title}
+      icon={icon}
+      onClose={onClose}
+      maxHeight={0.88}
+    >
+      {loading ? (
+        <View style={styles.termsState}>
+          <ActivityIndicator color={theme.primary} />
+          <Text
+            style={[styles.termsStateText, { color: theme.onSurfaceVariant }]}
+          >
+            {loadingLabel}
+          </Text>
+        </View>
+      ) : error ? (
+        <View style={styles.termsState}>
+          <Ionicons name={icon} size={38} color={theme.onSurfaceVariant} />
+          <Text style={[styles.termsStateTitle, { color: theme.onSurface }]}>
+            {errorTitle}
+          </Text>
+          <Text
+            style={[styles.termsStateText, { color: theme.onSurfaceVariant }]}
+          >
+            Check your connection and try again.
+          </Text>
+          <Pressable
+            onPress={onRetry}
+            style={({ pressed }) => [
+              styles.termsRetry,
+              { borderColor: theme.primary, opacity: pressed ? 0.7 : 1 },
+            ]}
+          >
+            <Ionicons name="refresh" size={16} color={theme.primary} />
+            <Text style={[styles.termsRetryText, { color: theme.primary }]}>
+              Retry
+            </Text>
+          </Pressable>
+        </View>
+      ) : content ? (
+        <LegalMarkdown markdown={content} />
+      ) : (
+        <View style={styles.termsState}>
+          <ActivityIndicator color={theme.primary} />
+        </View>
+      )}
+    </BottomSheet>
+  );
+}
+
 export default function SettingsScreen() {
   const { theme } = useAppTheme();
   const router = useRouter();
   const { width } = useWindowDimensions();
   const [activeSheet, setActiveSheet] = useState<SheetType>(null);
   const [isRegisteringPush, setIsRegisteringPush] = useState(false);
+  const [termsContent, setTermsContent] = useState<string | null>(null);
+  const [termsLoading, setTermsLoading] = useState(false);
+  const [termsError, setTermsError] = useState(false);
+  const [privacyContent, setPrivacyContent] = useState<string | null>(null);
+  const [privacyLoading, setPrivacyLoading] = useState(false);
+  const [privacyError, setPrivacyError] = useState(false);
+  const [isUpdatingBiometrics, setIsUpdatingBiometrics] = useState(false);
 
-  const [biometrics, setBiometrics] = useState(false);
-  const [twoFactor, setTwoFactor] = useState(false);
-  const [selectedLanguage, setSelectedLanguage] = useState("English");
+  const { t } = useTranslation();
+
+  const biometricEnabled = useBiometricStore((state) => state.enabled);
+  const enableBiometrics = useBiometricStore((state) => state.enable);
+  const disableBiometrics = useBiometricStore((state) => state.disable);
+
   const [isLoggingOut, setisLoggingOut] = useState(false);
   const [tiktokUsername, setTiktokUsername] = useState("");
   const [connectedTikTokUsername, setConnectedTikTokUsername] = useState<
     string | null
   >(null);
   const [isConnectingTikTok, setIsConnectingTikTok] = useState(false);
-  const [changePasswordStep, setChangePasswordStep] =
-    useState<ChangePasswordStep>("idle");
-  const [changePasswordOtp, setChangePasswordOtp] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmNewPassword, setConfirmNewPassword] = useState("");
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
-  const [isSendingPasswordOtp, setIsSendingPasswordOtp] = useState(false);
-  const [isChangingPassword, setIsChangingPassword] = useState(false);
-  const openSheet = (label: SheetType) => setActiveSheet(label);
-  const closeSheet = () => setActiveSheet(null);
-  const showComingSoon = (feature: string) =>
-    Alert.alert(feature, `${feature} will be available here.`);
+  const [isSavingTikTok, setIsSavingTikTok] = useState(false);
+  // A non-null lookup result means the sheet shows the confirmation card
+  // instead of the handle input. Kept as one piece of state on purpose: the
+  // confirm step must NOT be a second Modal on top of the sheet's Modal, or
+  // iOS silently refuses to present it.
+  const [tiktokConnectError, setTiktokConnectError] = useState<string | null>(
+    null,
+  );
+  const [tiktokResult, setTiktokResult] = useState<TikTokLookupResult | null>(
+    null,
+  );
+  const loadTerms = useCallback(async () => {
+    if (termsLoading || termsContent) return;
+
+    setTermsLoading(true);
+    setTermsError(false);
+
+    try {
+      const content = await getTermsOfService();
+      setTermsContent(content);
+    } catch (err) {
+      console.error("Error loading Terms of Service:", err);
+      reportError(err, "Unable to load the Terms of Service.");
+      setTermsError(true);
+    } finally {
+      setTermsLoading(false);
+    }
+  }, [termsContent, termsLoading]);
+
+  const loadPrivacy = useCallback(async () => {
+    if (privacyLoading || privacyContent) return;
+
+    setPrivacyLoading(true);
+    setPrivacyError(false);
+
+    try {
+      const content = await getPrivacyPolicy();
+      setPrivacyContent(content);
+    } catch (err) {
+      console.error("Error loading Privacy Policy:", err);
+      reportError(err, "Unable to load the Privacy Policy.");
+      setPrivacyError(true);
+    } finally {
+      setPrivacyLoading(false);
+    }
+  }, [privacyContent, privacyLoading]);
+
+  const openSheet = (label: SheetType) => {
+    setActiveSheet(label);
+    if (label === "Terms of Service") void loadTerms();
+    if (label === "Privacy Policy") void loadPrivacy();
+    if (label === "Connect TikTok") void fetchUser(true).catch(() => {});
+  };
+  const closeSheet = () => {
+    setActiveSheet(null);
+    // Reopening Connect TikTok must start at the handle input, never on a
+    // stale confirmation card.
+    setTiktokResult(null);
+    setTiktokConnectError(null);
+  };
   const logout = useAuthStore((state) => state.logout);
-  const forgotPassword = useAuthStore((state) => state.forgotPassword);
-  const resetPassword = useAuthStore((state) => state.resetPassword);
   const user = useUserStore((state) => state.user);
+  const fetchUser = useUserStore((state) => state.fetchUser);
+  const fetchTikTokImage = useUserStore((state) => state.fetchTikTokImage);
+  const preferences = usePreferencesStore((state) => state.preferences);
+  const fetchPreferences = usePreferencesStore(
+    (state) => state.fetchPreferences,
+  );
+
+  useEffect(() => {
+    fetchPreferences().catch(() => {});
+  }, [fetchPreferences]);
+
+  useEffect(() => {
+    const handle = preferences?.tiktok_username?.trim();
+    if (!handle) return;
+    setConnectedTikTokUsername(handle);
+    setTiktokUsername((current) => current || handle);
+  }, [preferences?.tiktok_username]);
+
+  useEffect(() => {
+    if (!preferences?.tiktok_username || !user || user.tt_image) return;
+    void fetchTikTokImage().catch(() => {});
+  }, [preferences?.tiktok_username, user, fetchTikTokImage]);
+
   const fullName =
     [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
     "Your account";
@@ -450,96 +620,141 @@ export default function SettingsScreen() {
     : "Free";
   const isPaidUser = user?.plan === "essential" || user?.plan === "pro";
   const accountEmail = user?.email?.trim() ?? "";
+
+  const openSupportMail = useCallback(
+    (subject: string, details: string) => {
+      const signature = [
+        "",
+        "—",
+        `Device: ${Platform.OS} ${Platform.Version}`,
+        `App version: ${APP_VERSION}`,
+        accountEmail ? `Account: ${accountEmail}` : null,
+      ]
+        .filter((line): line is string => line !== null)
+        .join("\n");
+
+      const body = `Hi EchoStream team,\n\n${details}\n${signature}`;
+      const url = `mailto:support@echostreams.app?subject=${encodeURIComponent(
+        subject,
+      )}&body=${encodeURIComponent(body)}`;
+
+      Linking.openURL(url).catch(() => {
+        Alert.alert(
+          "Email unavailable",
+          "No email app is configured on this device. You can reach us at support@echostreams.app.",
+        );
+      });
+    },
+    [accountEmail],
+  );
+  const handleBiometricToggle = async (next: boolean) => {
+    if (isUpdatingBiometrics) return;
+
+    setIsUpdatingBiometrics(true);
+    try {
+      if (next) {
+        const result = await enableBiometrics();
+        if (!result.success) {
+          Alert.alert(
+            "Biometric Lock",
+            result.message ?? "Unable to enable biometric lock.",
+          );
+        }
+      } else {
+        await disableBiometrics();
+      }
+    } finally {
+      setIsUpdatingBiometrics(false);
+    }
+  };
+
   const cleanTikTokUsername = tiktokUsername.trim().replace(/^@/, "");
   const isTikTokUsernameValid = cleanTikTokUsername.length >= 2;
-  const normalizedChangePasswordOtp = changePasswordOtp
-    .replace(/\D/g, "")
-    .slice(0, 6);
-  const canContinuePasswordChange =
-    normalizedChangePasswordOtp.length === 6 && !isSendingPasswordOtp;
-  const canSubmitPasswordChange =
-    canContinuePasswordChange &&
-    newPassword.length >= 8 &&
-    newPassword === confirmNewPassword &&
-    !isChangingPassword;
-  const resetChangePasswordForm = () => {
-    setChangePasswordOtp("");
-    setNewPassword("");
-    setConfirmNewPassword("");
-    setShowNewPassword(false);
-    setShowConfirmNewPassword(false);
-  };
-  const handleSendPasswordOtp = async () => {
-    if (isSendingPasswordOtp || changePasswordStep !== "idle") return;
+  const normalizedConnectedTikTok = (connectedTikTokUsername ?? "")
+    .trim()
+    .replace(/^@/, "")
+    .toLowerCase();
+  const isSameConnectedTikTok =
+    cleanTikTokUsername.length > 0 &&
+    cleanTikTokUsername.toLowerCase() === normalizedConnectedTikTok;
+  const tiktokLockedUntil =
+    !isPaidUser && user?.can_change_tiktok_username === false
+      ? user.tiktok_username_change_available_at
+      : null;
+  const tiktokLocked = Boolean(tiktokLockedUntil) && !isSameConnectedTikTok;
 
-    if (!accountEmail) {
-      reportError("We could not find an email address for this account.");
-      return;
-    }
-
-    setIsSendingPasswordOtp(true);
-    try {
-      await forgotPassword(accountEmail);
-      resetChangePasswordForm();
-      setChangePasswordStep("otp");
-      reportInfo(`Verification code sent to ${accountEmail}.`);
-    } catch (error) {
-      reportError(error, "Unable to send the verification code.");
-    } finally {
-      setIsSendingPasswordOtp(false);
-    }
-  };
-  const handleContinuePasswordChange = () => {
-    if (!canContinuePasswordChange) {
-      reportError("Please enter the 6-digit verification code.");
-      return;
-    }
-
-    setChangePasswordStep("password");
-  };
-  const handleSubmitPasswordChange = async () => {
-    if (!canContinuePasswordChange) {
-      reportError("Please enter the 6-digit verification code.");
-      return;
-    }
-
-    if (newPassword.length < 8) {
-      reportError("Your password must be at least 8 characters long.");
-      return;
-    }
-
-    if (newPassword !== confirmNewPassword) {
-      reportError("Please make sure both passwords are the same.");
-      return;
-    }
-
-    setIsChangingPassword(true);
-    try {
-      await resetPassword(
-        normalizedChangePasswordOtp,
-        accountEmail,
-        newPassword,
-      );
-      resetChangePasswordForm();
-      setChangePasswordStep("success");
-      reportInfo("Your password has been updated.");
-    } catch (error) {
-      reportError(error, "Unable to update your password.");
-    } finally {
-      setIsChangingPassword(false);
-    }
-  };
-  const handleConnectTikTok = () => {
-    if (!isTikTokUsernameValid || isConnectingTikTok) return;
+  const handleConnectTikTok = async () => {
+    if (!isTikTokUsernameValid || isConnectingTikTok || tiktokLocked) return;
 
     setIsConnectingTikTok(true);
-    setTimeout(() => {
-      setConnectedTikTokUsername(cleanTikTokUsername);
-      setTiktokUsername(cleanTikTokUsername);
+    setTiktokConnectError(null);
+
+    try {
+      const lookup = await lookupTikTokProfile(cleanTikTokUsername);
+      // Setting the result swaps the sheet from the input to the confirm card.
+      setTiktokResult(lookup);
+    } catch (error) {
+      reportError(
+        error,
+        "Couldn't check that TikTok account. Please try again.",
+        "tiktok.connect",
+      );
+      setTiktokResult({
+        ok: false,
+        message:
+          "Something went wrong while checking that account. Please try again.",
+      });
+    } finally {
       setIsConnectingTikTok(false);
-    }, 500);
-    // TODO: when the real TikTok-connect endpoint lands, give this its own
-    // useSaveQueue<...>(saveTikTokConnection) instead of the setTimeout above.
+    }
+  };
+  const handleConfirmTikTok = async () => {
+    if (isSavingTikTok) return;
+    if (tiktokLocked) {
+      setTiktokConnectError(
+        tiktokLockedUntil
+          ? `Free plans can switch TikTok accounts once every 7 days. You can switch again on ${formatBillingDate(tiktokLockedUntil)}.`
+          : "You can't switch TikTok accounts right now.",
+      );
+      return;
+    }
+
+    const handle =
+      tiktokResult?.ok ? tiktokResult.profile.username : cleanTikTokUsername;
+    if (!handle) {
+      setTiktokConnectError(
+        "Enter your TikTok username so we can look up the account.",
+      );
+      return;
+    }
+
+    setIsSavingTikTok(true);
+    setTiktokConnectError(null);
+
+    try {
+      const connection = await connectTikTokProfile(handle);
+      await Promise.allSettled([fetchPreferences(true), fetchUser(true)]);
+
+      const currentImage = useUserStore.getState().user?.tt_image;
+      if (!currentImage || currentImage === connection.tt_image) {
+        useUserStore.getState().applyTikTokImage(connection.profile.avatar_url);
+      }
+
+      setConnectedTikTokUsername(connection.tiktok_username);
+      setTiktokUsername(connection.tiktok_username);
+      // Back to the input view, now showing the connected handle.
+      setTiktokResult(null);
+      setTiktokConnectError(null);
+    } catch (error) {
+      const message =
+        error instanceof ApiError && error.detail
+          ? error.detail
+          : "We couldn't connect that account. Please try again.";
+      reportError(error, message, "tiktok.connect");
+      setTiktokConnectError(message);
+    } finally {
+      setIsSavingTikTok(false);
+    }
   };
   const handleLogout = () =>
     Alert.alert("Log Out", "Are you sure you want to log out?", [
@@ -551,6 +766,7 @@ export default function SettingsScreen() {
           setisLoggingOut(true);
 
           try {
+            await disableBiometrics();
             await logout();
           } finally {
             setisLoggingOut(false);
@@ -629,16 +845,14 @@ export default function SettingsScreen() {
         if (isRegisteringPush) return;
         setIsRegisteringPush(true);
         try {
-          const { error } = await registerForPushNotificationsAsync();
-          if (error) {
-            console.log(error);
-            reportError(error, "Unable to enable push notifications.");
-            // revert the optimistic update since registration failed
-            setNotifPreferences((prev) =>
-              prev ? { ...prev, push_enabled: false } : prev,
-            );
-            return;
-          }
+          await registerForPushNotificationsAsync();
+        } catch (error) {
+          reportError(error, "Unable to enable push notifications.");
+          // revert the optimistic update since registration failed
+          setNotifPreferences((prev) =>
+            prev ? { ...prev, push_enabled: false } : prev,
+          );
+          return;
         } finally {
           setIsRegisteringPush(false);
         }
@@ -753,11 +967,6 @@ export default function SettingsScreen() {
                 {user?.email ?? "Loading account details…"}
               </Text>
             </View>
-            <Ionicons
-              name="chevron-forward"
-              size={18}
-              color={theme.onSurfaceVariant}
-            />
           </Pressable>
         </Animated.View>
 
@@ -826,6 +1035,23 @@ export default function SettingsScreen() {
                   (isPaidUser ? "Active" : "Free plan")}
               </Text>
             </View>
+            <View style={styles.creditsUsageRow}>
+              <Text
+                style={[
+                  styles.creditsUsageLabel,
+                  { color: theme.onSurfaceVariant },
+                ]}
+              >
+                Renews
+              </Text>
+              <Text
+                style={[styles.creditsUsageValue, { color: theme.onSurface }]}
+              >
+                {isPaidUser
+                  ? formatBillingDate(user?.subscription_ends_at)
+                  : "—"}
+              </Text>
+            </View>
           </View>
         </Animated.View>
         {!isPaidUser && (
@@ -856,7 +1082,14 @@ export default function SettingsScreen() {
             <SettingsRow
               key={item.label}
               icon={item.icon}
-              label={item.label}
+              label={item.labelKey ? t(item.labelKey, item.label) : t("settings.language")}
+              value={
+                item.label === "Language"
+                  ? SUPPORTED_LANGUAGES.find(
+                      (language) => language.code === currentLanguage(),
+                    )?.label
+                  : undefined
+              }
               onPress={() => openSheet(item.label as SheetType)}
             />
           ))}
@@ -898,7 +1131,7 @@ export default function SettingsScreen() {
           entering={FadeInUp.duration(400).delay(360)}
           style={[styles.version, { color: theme.onSurfaceVariant }]}
         >
-          EchoStream AI · v{APP_VERSION}
+          EchoStreams AI · v{APP_VERSION} · OTA
         </Animated.Text>
       </ScrollView>
 
@@ -908,6 +1141,24 @@ export default function SettingsScreen() {
         icon="logo-tiktok"
         onClose={closeSheet}
       >
+        {tiktokResult ? (
+          <TikTokConfirmContent
+            result={tiktokResult}
+            confirming={isSavingTikTok}
+            error={tiktokConnectError}
+            onConfirm={() => {
+              void handleConfirmTikTok();
+            }}
+            onDismiss={() => {
+              setTiktokConnectError(null);
+              setTiktokResult(null);
+            }}
+            onRetry={() => {
+              setTiktokConnectError(null);
+              void handleConnectTikTok();
+            }}
+          />
+        ) : (
         <View
           style={[
             styles.tiktokConnectCard,
@@ -962,10 +1213,38 @@ export default function SettingsScreen() {
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="done"
-              onSubmitEditing={handleConnectTikTok}
+              onSubmitEditing={() => {
+                void handleConnectTikTok();
+              }}
               style={[styles.tiktokInput, { color: theme.onSurface }]}
             />
           </View>
+          {tiktokLockedUntil ? (
+            <View
+              style={[
+                styles.tiktokCooldownNote,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.outline,
+                },
+              ]}
+            >
+              <Ionicons
+                name="lock-closed-outline"
+                size={16}
+                color={theme.onSurfaceVariant}
+              />
+              <Text
+                style={[
+                  styles.tiktokCooldownText,
+                  { color: theme.onSurfaceVariant },
+                ]}
+              >
+                Free plans can switch TikTok accounts once every 7 days. You
+                can switch again on {formatBillingDate(tiktokLockedUntil)}.
+              </Text>
+            </View>
+          ) : null}
           {connectedTikTokUsername ? (
             <View
               style={[
@@ -993,13 +1272,17 @@ export default function SettingsScreen() {
           ) : null}
           <Pressable
             onPress={handleConnectTikTok}
-            disabled={!isTikTokUsernameValid || isConnectingTikTok}
+            disabled={
+              !isTikTokUsernameValid || isConnectingTikTok || tiktokLocked
+            }
             style={({ pressed }) => [
               styles.tiktokConnectButton,
               {
                 backgroundColor: theme.primary,
                 opacity:
-                  isTikTokUsernameValid && !isConnectingTikTok
+                  isTikTokUsernameValid &&
+                  !isConnectingTikTok &&
+                  !tiktokLocked
                     ? pressed
                       ? 0.75
                       : 1
@@ -1031,6 +1314,7 @@ export default function SettingsScreen() {
             )}
           </Pressable>
         </View>
+        )}
       </BottomSheet>
       <BottomSheet
         visible={activeSheet === "Notifications"}
@@ -1155,13 +1439,10 @@ export default function SettingsScreen() {
           <ActionRow
             icon="lock-closed-outline"
             title="Change Password"
-            description={
-              changePasswordStep === "idle"
-                ? "Send a verification code to update your password."
-                : `Code sent to ${accountEmail || "your account email"}.`
-            }
+            description="Update your password with a verification code."
             onPress={() => {
-              void handleSendPasswordOtp();
+              closeSheet();
+              router.push("/change-password");
             }}
           />
           <ToggleRow
@@ -1172,301 +1453,14 @@ export default function SettingsScreen() {
                 color={theme.onSurfaceVariant}
               />
             }
-            label="Biometric Authentication"
-            subtitle="Use Face ID or fingerprint to unlock the app."
-            value={biometrics}
-            onValueChange={setBiometrics}
+            label="Biometric Lock"
+            subtitle="Require Face ID or a fingerprint to open the app."
+            value={biometricEnabled}
+            onValueChange={handleBiometricToggle}
+            loadingState={isUpdatingBiometrics}
+            disabled={isUpdatingBiometrics}
           />
-          {/* TODO: biometrics/2FA need their own useSaveQueue(saveAccountSecurity)
-              hitting an /account/security-style endpoint once it exists. */}
         </View>
-        {changePasswordStep !== "idle" ? (
-          <View
-            style={[
-              styles.passwordFlowCard,
-              {
-                backgroundColor: theme.surfaceVariant,
-                borderColor: "transparent",
-                boxShadow: isDark
-                  ? "0px 0px 18px #0000004d"
-                  : "0px 0px 18px #8681814d",
-              },
-            ]}
-          >
-            <View style={styles.passwordFlowHeader}>
-              <View
-                style={[
-                  styles.passwordFlowIcon,
-                  { backgroundColor: theme.surface },
-                ]}
-              >
-                <Ionicons
-                  name={
-                    changePasswordStep === "success"
-                      ? "checkmark-circle-outline"
-                      : "keypad-outline"
-                  }
-                  size={20}
-                  color={theme.primary}
-                />
-              </View>
-              <View style={styles.passwordFlowHeaderText}>
-                <Text
-                  style={[styles.passwordFlowTitle, { color: theme.onSurface }]}
-                >
-                  {changePasswordStep === "success"
-                    ? "Password updated"
-                    : "Verify it is you"}
-                </Text>
-                <Text
-                  style={[
-                    styles.passwordFlowSubtitle,
-                    { color: theme.onSurfaceVariant },
-                  ]}
-                >
-                  {changePasswordStep === "success"
-                    ? "Your new password is ready to use."
-                    : `Enter the code sent to ${accountEmail || "your email"}.`}
-                </Text>
-              </View>
-            </View>
-            {changePasswordStep === "otp" ? (
-              <>
-                <View
-                  style={[
-                    styles.passwordInputRow,
-                    {
-                      borderColor: theme.outline,
-                      backgroundColor: theme.surface,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name="mail-outline"
-                    size={18}
-                    color={theme.onSurfaceVariant}
-                  />
-                  <TextInput
-                    value={changePasswordOtp}
-                    onChangeText={(value) =>
-                      setChangePasswordOtp(value.replace(/\D/g, "").slice(0, 6))
-                    }
-                    placeholder="000000"
-                    placeholderTextColor={theme.onSurfaceVariant}
-                    keyboardType="number-pad"
-                    maxLength={6}
-                    textContentType="oneTimeCode"
-                    autoComplete="sms-otp"
-                    returnKeyType="done"
-                    onSubmitEditing={handleContinuePasswordChange}
-                    style={[
-                      styles.passwordInput,
-                      styles.passwordCodeInput,
-                      { color: theme.onSurface },
-                    ]}
-                  />
-                </View>
-                <Pressable
-                  onPress={handleContinuePasswordChange}
-                  disabled={!canContinuePasswordChange}
-                  style={({ pressed }) => [
-                    styles.passwordPrimaryButton,
-                    {
-                      backgroundColor: theme.primary,
-                      opacity: canContinuePasswordChange
-                        ? pressed
-                          ? 0.75
-                          : 1
-                        : 0.5,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.passwordPrimaryButtonText,
-                      { color: theme.buttonText },
-                    ]}
-                  >
-                    Continue
-                  </Text>
-                  <Ionicons
-                    name="arrow-forward"
-                    size={16}
-                    color={theme.buttonText}
-                  />
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    void handleSendPasswordOtp();
-                  }}
-                  disabled={isSendingPasswordOtp}
-                  style={styles.passwordTextButton}
-                >
-                  <Text
-                    style={[
-                      styles.passwordTextButtonText,
-                      { color: theme.primary },
-                    ]}
-                  >
-                    {isSendingPasswordOtp ? "Sending code..." : "Resend code"}
-                  </Text>
-                </Pressable>
-              </>
-            ) : null}
-            {changePasswordStep === "password" ? (
-              <>
-                <View
-                  style={[
-                    styles.passwordInputRow,
-                    {
-                      borderColor: theme.outline,
-                      backgroundColor: theme.surface,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name="lock-closed-outline"
-                    size={18}
-                    color={theme.onSurfaceVariant}
-                  />
-                  <TextInput
-                    value={newPassword}
-                    onChangeText={setNewPassword}
-                    placeholder="New password"
-                    placeholderTextColor={theme.onSurfaceVariant}
-                    secureTextEntry={!showNewPassword}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={[styles.passwordInput, { color: theme.onSurface }]}
-                  />
-                  <Pressable
-                    onPress={() => setShowNewPassword((value) => !value)}
-                    hitSlop={8}
-                  >
-                    <Ionicons
-                      name={showNewPassword ? "eye-outline" : "eye-off-outline"}
-                      size={18}
-                      color={theme.onSurfaceVariant}
-                    />
-                  </Pressable>
-                </View>
-                <View
-                  style={[
-                    styles.passwordInputRow,
-                    {
-                      borderColor: theme.outline,
-                      backgroundColor: theme.surface,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name="lock-closed-outline"
-                    size={18}
-                    color={theme.onSurfaceVariant}
-                  />
-                  <TextInput
-                    value={confirmNewPassword}
-                    onChangeText={setConfirmNewPassword}
-                    placeholder="Confirm new password"
-                    placeholderTextColor={theme.onSurfaceVariant}
-                    secureTextEntry={!showConfirmNewPassword}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    returnKeyType="done"
-                    onSubmitEditing={handleSubmitPasswordChange}
-                    style={[styles.passwordInput, { color: theme.onSurface }]}
-                  />
-                  <Pressable
-                    onPress={() => setShowConfirmNewPassword((value) => !value)}
-                    hitSlop={8}
-                  >
-                    <Ionicons
-                      name={
-                        showConfirmNewPassword
-                          ? "eye-outline"
-                          : "eye-off-outline"
-                      }
-                      size={18}
-                      color={theme.onSurfaceVariant}
-                    />
-                  </Pressable>
-                </View>
-                <Text
-                  style={[
-                    styles.passwordHint,
-                    {
-                      color:
-                        newPassword && newPassword.length < 8
-                          ? DESTRUCTIVE
-                          : theme.onSurfaceVariant,
-                    },
-                  ]}
-                >
-                  At least 8 characters
-                </Text>
-                <Pressable
-                  onPress={handleSubmitPasswordChange}
-                  disabled={!canSubmitPasswordChange}
-                  style={({ pressed }) => [
-                    styles.passwordPrimaryButton,
-                    {
-                      backgroundColor: theme.primary,
-                      opacity: canSubmitPasswordChange
-                        ? pressed
-                          ? 0.75
-                          : 1
-                        : 0.5,
-                    },
-                  ]}
-                >
-                  {isChangingPassword ? (
-                    <ActivityIndicator color={theme.buttonText} />
-                  ) : (
-                    <>
-                      <Text
-                        style={[
-                          styles.passwordPrimaryButtonText,
-                          { color: theme.buttonText },
-                        ]}
-                      >
-                        Update Password
-                      </Text>
-                      <Ionicons
-                        name="checkmark"
-                        size={17}
-                        color={theme.buttonText}
-                      />
-                    </>
-                  )}
-                </Pressable>
-              </>
-            ) : null}
-            {changePasswordStep === "success" ? (
-              <Pressable
-                onPress={() => {
-                  resetChangePasswordForm();
-                  setChangePasswordStep("idle");
-                }}
-                style={({ pressed }) => [
-                  styles.passwordPrimaryButton,
-                  {
-                    backgroundColor: theme.primary,
-                    opacity: pressed ? 0.75 : 1,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.passwordPrimaryButtonText,
-                    { color: theme.buttonText },
-                  ]}
-                >
-                  Done
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
         <View
           style={[
             styles.securityBadge,
@@ -1496,6 +1490,32 @@ export default function SettingsScreen() {
               password.
             </Text>
           </View>
+        </View>
+        <Text style={[styles.dangerZoneLabel, { color: DESTRUCTIVE }]}>
+          Danger zone
+        </Text>
+        <View
+          style={[
+            styles.controlGroup,
+            {
+              backgroundColor: theme.surfaceVariant,
+              borderColor: "transparent",
+              boxShadow: isDark
+                ? "0px 0px 18px #0000004d"
+                : "0px 0px 18px #8681814d",
+            },
+          ]}
+        >
+          <ActionRow
+            icon="trash-outline"
+            title="Delete Account"
+            description="Permanently delete your account and data."
+            danger
+            onPress={() => {
+              closeSheet();
+              router.push("/delete-account");
+            }}
+          />
         </View>
       </BottomSheet>
       <BottomSheet
@@ -1572,6 +1592,23 @@ export default function SettingsScreen() {
                   (isPaidUser ? "Active" : "Free plan")}
               </Text>
             </View>
+            <View style={styles.creditsUsageRow}>
+              <Text
+                style={[
+                  styles.creditsUsageLabel,
+                  { color: theme.onSurfaceVariant },
+                ]}
+              >
+                Renews
+              </Text>
+              <Text
+                style={[styles.creditsUsageValue, { color: theme.onSurface }]}
+              >
+                {isPaidUser
+                  ? formatBillingDate(user?.subscription_ends_at)
+                  : "—"}
+              </Text>
+            </View>
           </View>
         </Animated.View>
         <Pressable
@@ -1586,20 +1623,26 @@ export default function SettingsScreen() {
         >
           <Ionicons name="rocket-outline" size={20} color={theme.buttonText} />
           <Text style={[styles.primaryActionText, { color: theme.buttonText }]}>
-            Upgrade Your Plan
+            {isPaidUser ? "Change Your Plan" : "Upgrade Your Plan"}
           </Text>
         </Pressable>
         <ActionRow
           icon="receipt-outline"
           title="Billing History"
           description="View previous payments and invoices."
-          onPress={() => showComingSoon("Billing History")}
+          onPress={() => {
+            closeSheet();
+            router.push("/billing-history");
+          }}
         />
         <ActionRow
           icon="card-outline"
           title="Payment Method"
-          description="Manage your saved payment method."
-          onPress={() => showComingSoon("Payment Method")}
+          description="See how your subscription is billed."
+          onPress={() => {
+            closeSheet();
+            router.push("/payment-method");
+          }}
         />
       </BottomSheet>
       <BottomSheet
@@ -1634,8 +1677,8 @@ export default function SettingsScreen() {
           />
           <ActionRow
             icon="chatbubbles-outline"
-            title="Contact Support"
-            description="Talk to our support team."
+            title="Talk to our team"
+            description="Chat with EchoStream support."
             onPress={() => {
               closeSheet();
               router.push("/support");
@@ -1645,22 +1688,42 @@ export default function SettingsScreen() {
             icon="bug-outline"
             title="Report a Problem"
             description="Tell us about a bug or technical issue."
-            onPress={() => showComingSoon("Report a Problem")}
+            onPress={() => {
+              closeSheet();
+              router.push({
+                pathname: "/report-problem",
+                params: { from: "settings" },
+              });
+            }}
           />
           <ActionRow
             icon="bulb-outline"
             title="Send Feedback"
             description="Share an idea or suggestion."
-            onPress={() => showComingSoon("Send Feedback")}
+            onPress={() => {
+              closeSheet();
+              openSupportMail(
+                "EchoStream feedback",
+                "I'd like to share some feedback.\n\nMy feedback:\n\n",
+              );
+            }}
           />
         </View>
-        <View
-          style={[
+        <Pressable
+          onPress={() => {
+            closeSheet();
+            openSupportMail(
+              "EchoStream support request",
+              "I need help with the following:\n\n",
+            );
+          }}
+          style={({ pressed }) => [
             styles.supportFooter,
             {
               backgroundColor: theme.surfaceVariant,
               borderColor: "transparent",
               boxShadow: "0px 0px 10px #00000041",
+              opacity: pressed ? 0.75 : 1,
             },
           ]}
         >
@@ -1671,127 +1734,98 @@ export default function SettingsScreen() {
               { color: theme.onSurfaceVariant },
             ]}
           >
-            support@echostream.ai
+            support@echostreams.app
           </Text>
-        </View>
+          <Ionicons
+            name="chevron-forward"
+            size={16}
+            color={theme.onSurfaceVariant}
+          />
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            Linking.openURL("tel:+2348131144141").catch(() => {
+              Alert.alert(
+                "Calling unavailable",
+                "You can reach us on +234 813 114 4141.",
+              );
+            });
+          }}
+          style={({ pressed }) => [
+            styles.supportFooter,
+            {
+              marginTop: 8,
+              backgroundColor: theme.surfaceVariant,
+              borderColor: "transparent",
+              boxShadow: "0px 0px 10px #00000041",
+              opacity: pressed ? 0.75 : 1,
+            },
+          ]}
+        >
+          <Ionicons name="call-outline" size={18} color={theme.primary} />
+          <Text
+            style={[
+              styles.supportFooterText,
+              { color: theme.onSurfaceVariant },
+            ]}
+          >
+            +234 813 114 4141
+          </Text>
+          <Ionicons
+            name="chevron-forward"
+            size={16}
+            color={theme.onSurfaceVariant}
+          />
+        </Pressable>
       </BottomSheet>
-      <BottomSheet
+      <LegalSheet
+        visible={activeSheet === "Privacy Policy"}
+        title={t("settings.privacy")}
+        icon="lock-closed-outline"
+        onClose={closeSheet}
+        onRetry={() => void loadPrivacy()}
+        loading={privacyLoading}
+        error={privacyError}
+        content={privacyContent}
+        loadingLabel="Loading Privacy Policy…"
+        errorTitle="Couldn't load the Privacy Policy"
+      />
+      <LegalSheet
         visible={activeSheet === "Terms of Service"}
-        title="Terms of Service"
+        title={t("settings.terms")}
         icon="document-text-outline"
         onClose={closeSheet}
-        maxHeight={0.88}
-      >
-        <View style={styles.termsContainer}>
-          <Text
-            style={[styles.termsUpdated, { color: theme.onSurfaceVariant }]}
-          >
-            Last updated: August 2026
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            1. Acceptance of Terms
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            By using EchoStream AI, you agree to these Terms of Service. If you
-            do not agree with these terms, please do not use the service.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            2. Use of the Service
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            EchoStream AI provides tools for processing, transforming, and
-            generating audio content. You are responsible for how you use the
-            generated content and the service.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            3. Your Account
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            You are responsible for maintaining the security of your account
-            credentials and for activities performed through your account.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            4. Prohibited Use
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            You may not use EchoStream AI for unlawful, abusive, fraudulent, or
-            harmful activities. You must comply with applicable laws when using
-            the service.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            5. Subscriptions
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            Paid subscriptions may provide additional features, usage limits,
-            and capabilities. Subscription terms and pricing may change from
-            time to time.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            6. Changes to These Terms
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            We may update these terms when necessary. Continued use of
-            EchoStream AI after changes take effect means you accept the updated
-            terms.
-          </Text>
-          <Text style={[styles.termsHeading, { color: theme.onSurface }]}>
-            7. Contact
-          </Text>
-          <Text style={[styles.termsText, { color: theme.onSurfaceVariant }]}>
-            If you have questions about these Terms of Service, please contact
-            our support team.
-          </Text>
-        </View>
-      </BottomSheet>
+        onRetry={() => void loadTerms()}
+        loading={termsLoading}
+        error={termsError}
+        content={termsContent}
+        loadingLabel="Loading Terms of Service…"
+        errorTitle="Couldn't load the Terms of Service"
+      />
       <BottomSheet
         visible={activeSheet === "Language"}
-        title="Language"
+        title={t("settings.language")}
         icon="globe-outline"
         onClose={closeSheet}
       >
         <Text style={[styles.sheetIntro, { color: theme.onSurfaceVariant }]}>
-          Choose the language used throughout the app.
+          {t("settings.languageBody")}
         </Text>
-        <SheetOption
-          icon="language-outline"
-          title="English"
-          description="English"
-          selected={selectedLanguage === "English"}
-          onPress={() => {
-            setSelectedLanguage("English");
-            closeSheet();
-          }}
-        />
-        <SheetOption
-          icon="language-outline"
-          title="French"
-          description="Français"
-          selected={selectedLanguage === "French"}
-          onPress={() => {
-            setSelectedLanguage("French");
-            closeSheet();
-          }}
-        />
-        <SheetOption
-          icon="language-outline"
-          title="Spanish"
-          description="Español"
-          selected={selectedLanguage === "Spanish"}
-          onPress={() => {
-            setSelectedLanguage("Spanish");
-            closeSheet();
-          }}
-        />
-        <SheetOption
-          icon="language-outline"
-          title="German"
-          description="Deutsch"
-          selected={selectedLanguage === "German"}
-          onPress={() => {
-            setSelectedLanguage("German");
-            closeSheet();
-          }}
-        />
+        {SUPPORTED_LANGUAGES.map((language) => (
+          <SheetOption
+            key={language.code}
+            leading={
+              <Text style={styles.optionFlag}>{language.flag}</Text>
+            }
+            title={t(`settings.${LANGUAGE_KEY_NAMES[language.code]}`)}
+            description={language.label}
+            selected={currentLanguage() === language.code}
+            onPress={() => {
+              void setLanguage(language.code);
+              closeSheet();
+            }}
+          />
+        ))}
       </BottomSheet>
     </SafeAreaView>
   );
@@ -2006,6 +2040,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  optionFlag: { fontSize: 22, lineHeight: 26 },
   optionContent: { flex: 1 },
   optionTitle: { fontSize: 14.5, fontWeight: "700", marginBottom: 3 },
   optionDescription: { fontSize: 12, lineHeight: 17 },
@@ -2114,6 +2149,17 @@ const styles = StyleSheet.create({
   },
   tiktokAtSign: { fontSize: 14, fontWeight: "700" },
   tiktokInput: { flex: 1, fontSize: 14, padding: 0 },
+  tiktokCooldownNote: {
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    padding: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  tiktokCooldownText: { flex: 1, fontSize: 11.5, lineHeight: 17 },
   connectedTikTokPill: {
     minHeight: 36,
     borderRadius: 999,
@@ -2152,64 +2198,14 @@ const styles = StyleSheet.create({
   securityBadgeText: { flex: 1 },
   securityBadgeTitle: { fontSize: 13.5, fontWeight: "700", marginBottom: 3 },
   securityBadgeDescription: { fontSize: 11.5, lineHeight: 17 },
-  passwordFlowCard: {
-    borderRadius: 18,
-    borderWidth: 1,
-    padding: 16,
-    marginBottom: 18,
+  dangerZoneLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    marginTop: 18,
+    marginBottom: 8,
+    marginLeft: 4,
   },
-  passwordFlowHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    marginBottom: 14,
-  },
-  passwordFlowIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  passwordFlowHeaderText: { flex: 1 },
-  passwordFlowTitle: { fontSize: 14.5, fontWeight: "800", marginBottom: 3 },
-  passwordFlowSubtitle: { fontSize: 12, lineHeight: 17 },
-  passwordInputRow: {
-    minHeight: 50,
-    borderRadius: 12,
-    borderWidth: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 12,
-  },
-  passwordInput: { flex: 1, fontSize: 14, padding: 0 },
-  passwordCodeInput: {
-    fontSize: 18,
-    fontWeight: "800",
-    letterSpacing: 4,
-    textAlign: "center",
-  },
-  passwordHint: { fontSize: 12, marginBottom: 14 },
-  passwordPrimaryButton: {
-    minHeight: 52,
-    borderRadius: 999,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  passwordPrimaryButtonText: { fontSize: 14, fontWeight: "800" },
-  passwordTextButton: {
-    alignSelf: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-  },
-  passwordTextButtonText: { fontSize: 13, fontWeight: "700" },
   planCard: { borderRadius: 18, borderWidth: 1, padding: 18, marginBottom: 18 },
   planHeader: {
     flexDirection: "row",
@@ -2252,14 +2248,37 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     marginTop: 2,
   },
-  supportFooterText: { fontSize: 12.5, fontWeight: "600" },
-  termsContainer: { paddingBottom: 10 },
-  termsUpdated: { fontSize: 11.5, marginBottom: 22 },
-  termsHeading: {
-    fontSize: 15,
-    fontWeight: "800",
-    marginTop: 8,
-    marginBottom: 8,
+  supportFooterText: { flex: 1, fontSize: 12.5, fontWeight: "600" },
+  termsState: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 36,
+    gap: 10,
   },
-  termsText: { fontSize: 13, lineHeight: 21, marginBottom: 14 },
+  termsStateTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  termsStateText: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    textAlign: "center",
+    maxWidth: 280,
+  },
+  termsRetry: {
+    marginTop: 6,
+    minHeight: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  termsRetryText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
 });

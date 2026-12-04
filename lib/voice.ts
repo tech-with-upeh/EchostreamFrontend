@@ -1,5 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
-import { generateTTS } from "./api";
+import { previewTTS } from "./api";
 
 const PREVIEW_TEXT =
   "Hey there! Welcome to EchoStream. I'm here to bring your words to life with a voice that sounds natural, clear, and expressive.";
@@ -18,8 +18,12 @@ async function ensureCacheDirectory() {
   }
 }
 
-function getCachePath(voiceId: string, provider: "edge" | "fish") {
-  return `${CACHE_DIR}${voiceId}-${provider}.mp3`;
+function getCachePath(
+  voiceId: string,
+  provider: "edge" | "fish",
+  variant = "preview",
+) {
+  return `${CACHE_DIR}${voiceId}-${provider}-${variant}.mp3`;
 }
 
 async function fileExists(path: string) {
@@ -46,21 +50,21 @@ async function arrayBufferToBase64(buffer: ArrayBuffer): Promise<string> {
 async function downloadAndCachePreview(
   voiceId: string,
   provider: "edge" | "fish" = "edge",
+  text = PREVIEW_TEXT,
+  variant = "preview",
 ): Promise<string> {
   await ensureCacheDirectory();
 
-  const cachePath = getCachePath(voiceId, provider);
+  const cachePath = getCachePath(voiceId, provider, variant);
 
   if (await fileExists(cachePath)) {
     return cachePath;
   }
 
-  const audio = await generateTTS({
-    text: PREVIEW_TEXT,
+  const audio = await previewTTS({
+    text,
     voice: voiceId,
     provider,
-    fish_model: "s2.1-pro-free",
-    speed: 1.0,
   });
 
   const base64 = await arrayBufferToBase64(audio);
@@ -72,11 +76,20 @@ async function downloadAndCachePreview(
   return cachePath;
 }
 
+/**
+ * Resolve a cached mp3 for a voice, synthesising it on first use.
+ *
+ * ``text`` lets the onboarding "test alert" speak a real alert line instead of
+ * the marketing sentence; the cache key includes the variant so the two never
+ * collide.
+ */
 export async function getVoicePreview(
   voiceId: string,
   provider: "edge" | "fish" = "edge",
+  text = PREVIEW_TEXT,
+  variant = "preview",
 ): Promise<string> {
-  const cachePath = getCachePath(voiceId, provider);
+  const cachePath = getCachePath(voiceId, provider, variant);
 
   // Already cached.
   if (await fileExists(cachePath)) {
@@ -84,20 +97,21 @@ export async function getVoicePreview(
   }
 
   // Already being downloaded.
-  const existingRequest = inFlightRequests.get(voiceId);
+  const key = `${voiceId}-${provider}-${variant}`;
+  const existingRequest = inFlightRequests.get(key);
 
   if (existingRequest) {
     return existingRequest;
   }
 
-  const request = downloadAndCachePreview(voiceId, provider);
+  const request = downloadAndCachePreview(voiceId, provider, text, variant);
 
-  inFlightRequests.set(voiceId, request);
+  inFlightRequests.set(key, request);
 
   try {
     return await request;
   } finally {
-    inFlightRequests.delete(voiceId);
+    inFlightRequests.delete(key);
   }
 }
 

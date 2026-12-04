@@ -1,9 +1,21 @@
 import SegmentedTabs from "@/components/common/SegmentedTabs";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { reportError } from "@/store/error.store";
+import { useGiftPreferencesStore } from "@/store/giftpref.store";
+import { usePreferencesStore } from "@/store/preference.store";
+import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import React, { useState } from "react";
-import { Dimensions, StyleSheet, Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
+import {
+  ActivityIndicator,
+  Alert,
+  Dimensions,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
 import TtsChatTab from "../../components/dashboard/ttschat";
@@ -13,8 +25,46 @@ const { width, height } = Dimensions.get("window");
 
 export default function TtsScreen() {
   const { theme } = useAppTheme();
+  const { t } = useTranslation();
 
   const [activeTab, setActiveTab] = useState(0);
+  const [resetting, setResetting] = useState(false);
+
+  const resetPreferences = usePreferencesStore(
+    (state) => state.resetPreferences,
+  );
+  const fetchGiftspref = useGiftPreferencesStore(
+    (state) => state.fetchGiftspref,
+  );
+
+  const runReset = async () => {
+    if (resetting) return;
+    setResetting(true);
+
+    try {
+      await resetPreferences();
+      // The endpoint also deletes custom per-gift alerts, so refresh the list
+      // instead of leaving rows that no longer exist server-side.
+      await fetchGiftspref(true);
+    } catch (error) {
+      reportError(error, "Unable to reset your settings. Please try again.");
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const confirmReset = () => {
+    if (resetting) return;
+
+    Alert.alert(t("tts.resetTitle"), t("tts.resetBody"), [
+      { text: t("tts.resetCancel"), style: "cancel" },
+      {
+        text: t("tts.resetConfirm"),
+        style: "destructive",
+        onPress: () => void runReset(),
+      },
+    ]);
+  };
 
   return (
     <SafeAreaView
@@ -59,8 +109,27 @@ export default function TtsScreen() {
             },
           ]}
         >
-          Alerts & Sounds
+          {t("tts.title")}
         </Text>
+
+        <Pressable
+          onPress={confirmReset}
+          disabled={resetting}
+          hitSlop={14}
+          accessibilityRole="button"
+          accessibilityLabel={t("tts.reset")}
+          style={styles.headerReset}
+        >
+          {resetting ? (
+            <ActivityIndicator size="small" color={theme.onSurfaceVariant} />
+          ) : (
+            <Ionicons
+              name="refresh-outline"
+              size={20}
+              color={theme.onSurfaceVariant}
+            />
+          )}
+        </Pressable>
       </Animated.View>
 
       <View style={styles.scrollContent}>
@@ -80,7 +149,7 @@ export default function TtsScreen() {
           ]}
         >
           <SegmentedTabs
-            tabs={["Text to speech Chat", "Text to speech Gifts"]}
+            tabs={[t("tts.chatTab"), t("tts.giftTab")]}
             activeIndex={activeTab}
             onChange={setActiveTab}
           />
@@ -125,6 +194,11 @@ const styles = StyleSheet.create({
   headerIcon: {
     position: "absolute",
     left: 20,
+  },
+
+  headerReset: {
+    position: "absolute",
+    right: 20,
   },
 
   headerTitle: {

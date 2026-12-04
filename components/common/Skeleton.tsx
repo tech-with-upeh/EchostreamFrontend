@@ -42,6 +42,7 @@ export function Skeleton({
         );
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [layoutWidth],
   );
 

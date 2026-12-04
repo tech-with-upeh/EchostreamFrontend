@@ -1,12 +1,19 @@
 import { Skeleton } from "@/components/common/Skeleton";
+import SoundWave from "@/components/common/SoundWave";
 import TikTokConnectForm from "@/components/dashboard/ttconnect";
 import VoiceCard, { Voice } from "@/components/voices/VoiceCard";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { updatePreferences } from "@/lib/api";
+import {
+  completeOnboarding,
+  getUnreadNotificationCount,
+  updatePreferences,
+} from "@/lib/api";
 import { deriveVoiceInfo } from "@/lib/helpers";
 import type { EdgeVoice, FishVoice } from "@/lib/schema";
 import { reportError } from "@/store/error.store";
 import { useGiftPreferencesStore } from "@/store/giftpref.store";
+import { useTranslation } from "react-i18next";
+import { useLiveSessionStore } from "@/store/livesession.store";
 import { useLiveStatusStore } from "@/store/livestatus.store";
 import { usePreferencesStore } from "@/store/preference.store";
 import { useUserStore } from "@/store/user.store";
@@ -14,9 +21,10 @@ import { useVoicesStore } from "@/store/voice.store";
 import { useVoicePreviewStore } from "@/store/voicepreview.store";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { useRouter } from "expo-router";
-import React, { useEffect, useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import React, { useCallback, useEffect, useState } from "react";
 import {
+  ActivityIndicator,
   Dimensions,
   Image,
   Pressable,
@@ -28,16 +36,10 @@ import {
   View,
 } from "react-native";
 import Animated, {
-  cancelAnimation,
-  Easing,
   FadeInDown,
   FadeInUp,
   FadeOut,
   Layout,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
 } from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -96,22 +98,92 @@ const { width, height } = Dimensions.get("window");
 
 export default function HomeScreen() {
   const { theme, isDark } = useAppTheme();
+  const { t } = useTranslation();
   const router = useRouter();
   const user = useUserStore((state) => state.user);
   const fetchuser = useUserStore((state) => state.fetchUser);
-  const loadingUser = useUserStore((state) => state.isLoading);
-  const [isActive, setIsActive] = useState(false);
+  const [dismissingSetup, setDismissingSetup] = useState(false);
+
+  /*
+   * Dismissing means "stop asking", not "start the wizard": setting
+   * onboarded_at is the same flag the wizard writes on completion, so the card
+   * never comes back.
+   */
+  const dismissSetupCard = async () => {
+    if (dismissingSetup) return;
+    setDismissingSetup(true);
+    try {
+      await completeOnboarding(false);
+      await fetchuser(true);
+    } catch (error) {
+      reportError(error, "Could not dismiss the setup card.", "dashboard.setup");
+    } finally {
+      setDismissingSetup(false);
+    }
+  };
   const [favorited, setFavorited] = useState<Record<string, boolean>>({});
-  const [tiktokUsername, setTiktokUsername] = useState<string | null>(null);
-  const Livestatus = useLiveStatusStore((state) => state.status);
-  const loadingLiveStatus = useLiveStatusStore((state) => state.isLoading);
+  const [connectedTikTokOverride, setConnectedTikTokOverride] = useState<
+    string | null
+  >(null);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const liveStatusFetched = useLiveStatusStore((state) => state.hasFetchedOnce);
   const fetchLiveStatus = useLiveStatusStore((state) => state.fetchLiveStatus);
-  const [playingId, setPlayingId] = useState<string | null>(null);
-  const hasConnectedTikTok = !!tiktokUsername;
+  const livePhase = useLiveSessionStore((state) => state.phase);
+  const liveSessionError = useLiveSessionStore((state) => state.error);
+  const startLiveSession = useLiveSessionStore((state) => state.startSession);
+  const stopLiveSession = useLiveSessionStore((state) => state.stopSession);
+  const connectLiveSocket = useLiveSessionStore((state) => state.connectSocket);
+
+  const refreshUnread = useCallback(async () => {
+    try {
+      const { unread } = await getUnreadNotificationCount();
+      setUnreadNotifications(unread);
+    } catch {
+      // Badge is best-effort.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshUnread();
+    const timer = setInterval(() => void refreshUnread(), 60_000);
+    return () => clearInterval(timer);
+  }, [refreshUnread]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshUnread();
+    }, [refreshUnread]),
+  );
+
+  const startBusy = livePhase === "starting";
+  const stopBusy = livePhase === "stopping";
+  const isSessionActive =
+    livePhase === "live" ||
+    livePhase === "connecting" ||
+    livePhase === "starting";
   const toggleFavorite = (id: string) =>
     setFavorited((f) => ({ ...f, [id]: !f[id] }));
 
   const preferences = usePreferencesStore((state) => state.preferences);
+  const preferencesFetched = usePreferencesStore(
+    (state) => state.hasFetchedOnce,
+  );
+  const fetchTikTokImage = useUserStore((state) => state.fetchTikTokImage);
+
+  useEffect(() => {
+    if (!preferences?.tiktok_username || !user || user.tt_image) return;
+    void fetchTikTokImage().catch(() => {});
+  }, [preferences?.tiktok_username, user, fetchTikTokImage]);
+
+  const tiktokUsername =
+    connectedTikTokOverride ?? preferences?.tiktok_username ?? null;
+  const hasConnectedTikTok = !!tiktokUsername;
+
+  // Wait for the user, preferences, and live status before deciding between
+  // the "Connect TikTok" form and the connected/start card. Without this the
+  // form flashes on first paint while preferences are still null.
+  const connectionCardLoading =
+    !user || !preferencesFetched || !liveStatusFetched;
 
   const canUseFish = user?.plan === "essential" || user?.plan === "pro";
 
@@ -124,10 +196,17 @@ export default function HomeScreen() {
   );
   const voices = useVoicesStore((state) => state.voices);
   const loadingVoices = useVoicesStore((state) => state.isLoading);
+  const voicesFetched = useVoicesStore((state) => state.hasFetchedOnce);
   const fetchVoices = useVoicesStore((state) => state.fetchVoices);
 
   const { playingVoiceId, loadingVoiceId, playPreview, stopPreview } =
     useVoicePreviewStore();
+
+  // Leaving the screen (tab switch, push, unmount) must not leave a preview
+  // playing behind it.
+  useFocusEffect(
+    useCallback(() => () => stopPreview(), [stopPreview]),
+  );
 
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [avatarLoading, setAvatarLoading] = useState(false);
@@ -151,9 +230,56 @@ export default function HomeScreen() {
       reportError("Failed to load preferences: " + err),
     );
   }, [user, fetchPreferences]);
-  useEffect(() => {
-    fetchLiveStatus();
-  }, []);
+  // Refresh on focus too: the live page can leave a session running, and the
+  // dashboard needs to show Stop when we come back.
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+
+      void (async () => {
+        await fetchLiveStatus(true);
+        if (cancelled) return;
+
+        const status = useLiveStatusStore.getState().status;
+        const active =
+          !!status &&
+          ["connecting", "ready", "running", "started"].includes(
+            status.status,
+          );
+        const session = useLiveSessionStore.getState();
+
+        if (
+          active &&
+          session.phase !== "live" &&
+          session.phase !== "connecting" &&
+          !session.isStarting
+        ) {
+          try {
+            await connectLiveSocket();
+            if (!cancelled) {
+              useLiveSessionStore.setState({ phase: "live" });
+            }
+          } catch {
+            // The store surfaces the connection failure.
+          }
+        } else if (
+          !active &&
+          !session.isStarting &&
+          !session.isStopping &&
+          (session.phase === "live" || session.phase === "connecting")
+        ) {
+          useLiveSessionStore.setState({
+            phase: "idle",
+            socketConnected: false,
+          });
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }, [fetchLiveStatus, connectLiveSocket]),
+  );
 
   const [refreshing, setRefreshing] = useState(false);
 
@@ -175,13 +301,36 @@ export default function HomeScreen() {
     }
   };
 
+  const handleToggleLive = async () => {
+    const session = useLiveSessionStore.getState();
+    if (session.isStarting || session.isStopping) return;
+
+    if (livePhase === "live" || livePhase === "connecting") {
+      await stopLiveSession();
+      return;
+    }
+
+    try {
+      await startLiveSession();
+      router.push("/live");
+    } catch {
+      // startSession reports the failure; stay here so Start can be retried.
+    }
+  };
+
   const togglePlay = (id: string, provider: "edge" | "fish") => {
     if (playingVoiceId === id) {
       stopPreview();
-    } else {
-      playPreview(id, provider);
+      return;
     }
-    setPlayingId((current) => (current === id ? null : id));
+
+    playPreview(id, provider).catch((error) =>
+      reportError(
+        error,
+        "Unable to play this voice preview.",
+        "dashboard.preview",
+      ),
+    );
   };
 
   const handleSelect = (dv: DisplayVoice) => {
@@ -273,7 +422,9 @@ export default function HomeScreen() {
             onPress={() => router.push("/settings")}
             style={styles.avatarWrapper}
           >
-            {user?.tt_image && !avatarFailed ? (
+            {!user ? (
+              <Skeleton width={52} height={52} borderRadius={26} />
+            ) : user.tt_image && !avatarFailed ? (
               <View
                 style={[
                   styles.avatarImageWrap,
@@ -336,25 +487,119 @@ export default function HomeScreen() {
           </Pressable>
           <View style={styles.headerText}>
             <Text style={[styles.greeting, { color: theme.onSurfaceVariant }]}>
-              Welcome back
+              {t("dashboard.welcomeBack")}
             </Text>
-            {loadingUser ? (
+            {!user ? (
               <Skeleton width={110} height={22} borderRadius={6} />
             ) : (
               <Text style={[styles.username, { color: theme.onSurface }]}>
-                {user?.first_name ?? "there"}
+                {user.first_name || "there"}
               </Text>
             )}
           </View>
+          <Pressable
+            onPress={() => router.push("/notifications")}
+            hitSlop={8}
+            accessibilityLabel={
+              unreadNotifications > 0
+                ? `Notifications, ${unreadNotifications} unread`
+                : "Notifications"
+            }
+            style={({ pressed }) => [
+              styles.notificationButton,
+              { opacity: pressed ? 0.6 : 1 },
+            ]}
+          >
+            <Ionicons
+              name="notifications-outline"
+              size={21}
+              color={theme.onSurface}
+            />
+            {unreadNotifications > 0 && (
+              <View
+                style={[
+                  styles.notificationBadge,
+                  { backgroundColor: theme.primary },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.notificationBadgeText,
+                    { color: theme.buttonText },
+                  ]}
+                >
+                  {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                </Text>
+              </View>
+            )}
+          </Pressable>
         </Animated.View>
 
-        {loadingLiveStatus ? (
-          <View style={[styles.connectCard, { borderWidth: 0 }]}>
-            <Skeleton
-              height={height * 0.4}
-              width={width * 0.9}
-              borderRadius={20}
-            />
+        {user && !user.onboarded_at && !user.last_stream_at ? (
+          <Animated.View entering={FadeInDown.duration(500).delay(60)}>
+            <Pressable
+              onPress={() => router.push("/onboarding")}
+              style={({ pressed }) => [
+                styles.finishSetupCard,
+                {
+                  borderColor: theme.primary,
+                  backgroundColor: theme.surfaceVariant,
+                  opacity: pressed ? 0.75 : 1,
+                },
+              ]}
+            >
+              <View style={styles.finishSetupIcon}>
+                <Ionicons name="sparkles-outline" size={18} color={theme.primary} />
+              </View>
+              <View style={styles.finishSetupText}>
+                <Text style={[styles.finishSetupTitle, { color: theme.onSurface }]}>
+                  {t("dashboard.finishSetupTitle")}
+                </Text>
+                <Text style={[styles.finishSetupBody, { color: theme.onSurfaceVariant }]}>
+                  {t("dashboard.finishSetupBody")}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => void dismissSetupCard()}
+                hitSlop={10}
+                accessibilityLabel="Dismiss setup reminder"
+                style={({ pressed }) => [
+                  styles.finishSetupDismiss,
+                  { opacity: pressed ? 0.5 : 0.7 },
+                ]}
+              >
+                {dismissingSetup ? (
+                  <ActivityIndicator size="small" color={theme.onSurfaceVariant} />
+                ) : (
+                  <Ionicons
+                    name="close"
+                    size={16}
+                    color={theme.onSurfaceVariant}
+                  />
+                )}
+              </Pressable>
+            </Pressable>
+          </Animated.View>
+        ) : null}
+
+        {connectionCardLoading ? (
+          <View
+            style={[
+              styles.connectSkeleton,
+              {
+                backgroundColor: theme.surfaceVariant,
+                boxShadow: isDark
+                  ? "0px 0px 18px #0000004d"
+                  : "0px 0px 18px #8681814d",
+              },
+            ]}
+          >
+            <Skeleton width={54} height={54} borderRadius={18} />
+            <Skeleton width={170} height={20} borderRadius={6} />
+            <Skeleton width="86%" height={14} borderRadius={5} />
+            <Skeleton width="70%" height={14} borderRadius={5} />
+            <Skeleton width="100%" height={48} borderRadius={13} />
+            <Skeleton width={150} height={44} borderRadius={22} />
           </View>
         ) : hasConnectedTikTok ? (
           <Animated.View
@@ -362,18 +607,38 @@ export default function HomeScreen() {
             layout={Layout.springify()}
             style={styles.waveSection}
           >
-            <SoundWave active={isActive} theme={theme} />
+            <SoundWave active theme={theme} />
             <StartButton
-              isActive={isActive}
-              onToggle={() => setIsActive((v) => !v)}
+              state={
+                startBusy
+                  ? "starting"
+                  : stopBusy
+                    ? "stopping"
+                    : isSessionActive
+                      ? "active"
+                      : "idle"
+              }
+              onToggle={handleToggleLive}
               theme={theme}
             />
             <Text
-              style={[styles.waveStatus, { color: theme.onSurfaceVariant }]}
+              style={[
+                styles.waveStatus,
+                {
+                  color:
+                    !isSessionActive && liveSessionError
+                      ? "#EF4444"
+                      : theme.onSurfaceVariant,
+                },
+              ]}
             >
-              {isActive
-                ? "Listening for comments…"
-                : "Tap to start text-to-speech"}
+              {startBusy
+                ? t("dashboard.startingSession")
+                : stopBusy
+                  ? t("dashboard.stopping")
+                  : isSessionActive
+                    ? t("dashboard.listening")
+                    : liveSessionError ?? t("dashboard.tapToStart")}
             </Text>
             <Text
               style={[
@@ -381,7 +646,7 @@ export default function HomeScreen() {
                 { color: theme.onSurfaceVariant },
               ]}
             >
-              Connected to @{tiktokUsername}
+              {t("dashboard.connectedTo", { username: tiktokUsername })}
             </Text>
           </Animated.View>
         ) : (
@@ -391,11 +656,14 @@ export default function HomeScreen() {
             layout={Layout.springify()}
             style={styles.connectSection}
           >
-            <TikTokConnectForm onConnected={setTiktokUsername} theme={theme} />
+            <TikTokConnectForm
+              onConnected={setConnectedTikTokOverride}
+              theme={theme}
+            />
           </Animated.View>
         )}
 
-        {user?.plan == "starter" && (
+        {user?.plan === "starter" && (
           <Animated.View
             entering={FadeInUp.duration(500).delay(180)}
             layout={Layout.springify()}
@@ -420,10 +688,10 @@ export default function HomeScreen() {
                   />
                 </View>
                 <Text style={[styles.proTitle, { color: theme.buttonText }]}>
-                  Upgrade to Pro
+                  {t("dashboard.upgradeTitle")}
                 </Text>
                 <Text style={[styles.proSubtitle, { color: theme.buttonText }]}>
-                  Enjoy all voices and features without any restrictions.
+                  {t("dashboard.upgradeBody")}
                 </Text>
                 <View
                   style={[styles.proButton, { backgroundColor: theme.surface }]}
@@ -431,7 +699,7 @@ export default function HomeScreen() {
                   <Text
                     style={[styles.proButtonText, { color: theme.primary }]}
                   >
-                    Upgrade
+                    {t("dashboard.upgradeCta")}
                   </Text>
                 </View>
               </LinearGradient>
@@ -452,9 +720,9 @@ export default function HomeScreen() {
                   color={theme.onSurface}
                 />
               }
-              title="Selected Voice"
-              subtitle={`${preferences?.tts_provider == "fish" ? preferences?.voice : deriveVoiceInfo(preferences?.voice || "").name} · ${deriveVoiceInfo(preferences?.voice || "").description == undefined ? "Neural" : deriveVoiceInfo(preferences?.voice || "").description} · Male`}
-              actionLabel="Change"
+              title={t("dashboard.selectedVoice")}
+              subtitle={`${preferences?.tts_provider === "fish" ? preferences?.voice : deriveVoiceInfo(preferences?.voice || "").name} · ${deriveVoiceInfo(preferences?.voice || "").description === undefined ? "Neural" : deriveVoiceInfo(preferences?.voice || "").description} · Male`}
+              actionLabel={t("dashboard.change")}
               onPress={() => router.push("/voice-select")}
               theme={theme}
             />
@@ -471,10 +739,10 @@ export default function HomeScreen() {
                   color={theme.onSurface}
                 />
               }
-              title="Preferences"
-              subtitle={`Speed ${preferences?.speed} · ${preferences?.pitch} · ${deriveVoiceInfo(preferences?.voice || "").language}`}
-              actionLabel="Edit"
-              onPress={() => router.push("/prefrences")}
+              title={t("dashboard.preferences")}
+              subtitle={`${t("dashboard.speedLabel")} ${preferences?.speed} · ${preferences?.pitch} · ${deriveVoiceInfo(preferences?.voice || "").language}`}
+              actionLabel={t("dashboard.edit")}
+              onPress={() => router.push("/(dashboard)/tts")}
               theme={theme}
             />
           </Animated.View>
@@ -484,14 +752,14 @@ export default function HomeScreen() {
           style={styles.exploreHeader}
         >
           <Text style={[styles.exploreTitle, { color: theme.onSurface }]}>
-            Explore AI Voices
+            {t("dashboard.exploreVoices")}
           </Text>
           <Pressable
             onPress={() => router.push("/voice-select")}
             style={styles.viewAll}
           >
             <Text style={[styles.viewAllText, { color: theme.primaryDim }]}>
-              View All
+              {t("dashboard.viewAll")}
             </Text>
             <Ionicons name="arrow-forward" size={14} color={theme.primaryDim} />
           </Pressable>
@@ -502,7 +770,7 @@ export default function HomeScreen() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.voicesRow}
           >
-            {loadingVoices
+            {!voicesFetched || loadingVoices
               ? Array.from({ length: 5 }).map((_, index) => (
                   <View
                     style={[
@@ -571,7 +839,9 @@ function FeatureCard({
   theme: ReturnType<typeof useAppTheme>["theme"];
 }) {
   const user = useUserStore((state) => state.user);
-  const preferences = usePreferencesStore((state) => state.preferences);
+  const preferencesFetched = usePreferencesStore(
+    (state) => state.hasFetchedOnce,
+  );
   const loadingpreferences = usePreferencesStore((state) => state.isLoading);
   const fetchPreferences = usePreferencesStore(
     (state) => state.fetchPreferences,
@@ -601,7 +871,7 @@ function FeatureCard({
       <Text style={[styles.featureTitle, { color: theme.onSurface }]}>
         {title}
       </Text>
-      {loadingpreferences ? (
+      {!preferencesFetched || loadingpreferences ? (
         <Skeleton width={50} height={20} borderRadius={8} />
       ) : (
         <Text
@@ -624,87 +894,84 @@ function FeatureCard({
   );
 }
 
-function SoundWave({
-  active,
-  theme,
-}: {
-  active: boolean;
-  theme: ReturnType<typeof useAppTheme>["theme"];
-}) {
-  const progress = useSharedValue(0);
-  useEffect(() => {
-    if (active)
-      progress.value = withRepeat(
-        withSequence(
-          withTiming(1, { duration: 650, easing: Easing.inOut(Easing.ease) }),
-          withTiming(0, { duration: 650, easing: Easing.inOut(Easing.ease) }),
-        ),
-        -1,
-        false,
-      );
-    else {
-      cancelAnimation(progress);
-      progress.value = withTiming(0, { duration: 200 });
-    }
-    return () => cancelAnimation(progress);
-  }, [active]);
-  return (
-    <View style={styles.waveContainer}>
-      {Array.from({ length: 24 }).map((_, i) => (
-        <Animated.View
-          key={i}
-          style={[
-            styles.waveBar,
-            {
-              backgroundColor: theme.primary,
-              height: 18 + (i % 5) * 10,
-              opacity: active ? 0.55 + (i % 4) * 0.1 : 0.25,
-            },
-          ]}
-        />
-      ))}
-    </View>
-  );
-}
-
 function StartButton({
-  isActive,
+  state,
   onToggle,
   theme,
 }: {
-  isActive: boolean;
+  state: "idle" | "starting" | "active" | "stopping";
   onToggle: () => void;
   theme: ReturnType<typeof useAppTheme>["theme"];
 }) {
+  const { t } = useTranslation();
+  const busy = state === "starting" || state === "stopping";
+  const active = state === "active";
+  const foreground = active || busy ? theme.onSurface : theme.buttonText;
+  const label =
+    state === "starting"
+      ? t("dashboard.starting")
+      : state === "stopping"
+        ? t("dashboard.stopping")
+        : active
+          ? t("dashboard.stop")
+          : t("dashboard.start");
+
   return (
     <Pressable
       onPress={onToggle}
+      disabled={busy}
       style={[
         styles.startButton,
         {
-          backgroundColor: isActive ? theme.surfaceVariant : theme.primary,
+          backgroundColor: active || busy ? theme.surfaceVariant : theme.primary,
           borderColor: theme.outline,
+          opacity: busy ? 0.7 : 1,
         },
       ]}
     >
-      <Ionicons
-        name={isActive ? "stop" : "play"}
-        size={20}
-        color={isActive ? theme.primary : theme.buttonText}
-      />
-      <Text
-        style={[
-          styles.startButtonText,
-          { color: isActive ? theme.onSurface : theme.buttonText },
-        ]}
-      >
-        {isActive ? "Stop" : "Start"}
+      {busy ? (
+        <ActivityIndicator size="small" color={foreground} />
+      ) : (
+        <Ionicons
+          name={active ? "stop" : "play"}
+          size={20}
+          color={active ? theme.primary : theme.buttonText}
+        />
+      )}
+      <Text style={[styles.startButtonText, { color: foreground }]}>
+        {label}
       </Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
+  finishSetupCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 16,
+  },
+  finishSetupIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  finishSetupText: { flex: 1 },
+  finishSetupDismiss: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  finishSetupTitle: { fontSize: 14, fontWeight: "800" },
+  finishSetupBody: { fontSize: 12, lineHeight: 17, marginTop: 2 },
   container: { flex: 1 },
   topAmbientGlow: {
     position: "absolute",
@@ -756,18 +1023,28 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   headerText: { justifyContent: "center" },
+  notificationButton: {
+    marginLeft: "auto",
+    width: 42,
+    height: 42,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  notificationBadge: {
+    position: "absolute",
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  notificationBadgeText: { fontSize: 10, fontWeight: "800" },
   greeting: { fontSize: 12, marginBottom: 2 },
   username: { fontSize: 18, fontWeight: "700", letterSpacing: -0.3 },
   waveSection: { alignItems: "center", marginBottom: 28 },
-  waveContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    height: 58,
-    marginBottom: 24,
-  },
-  waveBar: { width: 5, borderRadius: 3 },
   startButton: {
     minWidth: 112,
     height: 48,
@@ -784,11 +1061,12 @@ const styles = StyleSheet.create({
   waveStatus: { fontSize: 13 },
   connectedHandle: { fontSize: 12, marginTop: 4 },
   connectSection: { marginBottom: 24 },
-  connectCard: {
+  connectSkeleton: {
     borderRadius: 20,
-    borderWidth: 1,
     padding: 20,
+    marginBottom: 24,
     alignItems: "center",
+    gap: 12,
   },
   proCard: {
     borderRadius: 22,

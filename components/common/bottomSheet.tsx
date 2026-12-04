@@ -20,6 +20,13 @@ type BottomSheetProps = {
   onClose: () => void;
   children: React.ReactNode;
   maxHeight?: number;
+  /**
+   * Set to false when the children scroll on their own (e.g. a FlatList).
+   * Nesting a VirtualizedList inside the sheet's ScrollView breaks
+   * windowing and logs the "VirtualizedLists should never be nested"
+   * warning, so those sheets render their children in a plain flex View.
+   */
+  scrollable?: boolean;
 };
 
 export default function BottomSheet({
@@ -29,6 +36,7 @@ export default function BottomSheet({
   onClose,
   children,
   maxHeight = 0.82,
+  scrollable = true,
 }: BottomSheetProps) {
   const { theme } = useAppTheme();
   const insets = useSafeAreaInsets();
@@ -70,6 +78,10 @@ export default function BottomSheet({
             {
               width: isTablet ? tabletWidth : "100%",
               maxHeight: sheetHeight,
+              // A non-scrolling sheet sizes from its children, so a
+              // flex:1 FlatList inside it would collapse to zero height.
+              // Pin the sheet height so the list has something to fill.
+              ...(scrollable ? {} : { height: sheetHeight }),
               backgroundColor: theme.background,
               borderColor: theme.outline,
               paddingBottom: isTablet
@@ -123,16 +135,27 @@ export default function BottomSheet({
             </Pressable>
           </View>
 
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={[
-              styles.sheetContent,
-              isTablet && styles.sheetContentTablet,
-            ]}
-          >
-            {children}
-          </ScrollView>
+          {scrollable ? (
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={[
+                styles.sheetContent,
+                isTablet && styles.sheetContentTablet,
+              ]}
+            >
+              {children}
+            </ScrollView>
+          ) : (
+            <View
+              style={[
+                styles.sheetContentPlain,
+                isTablet && styles.sheetContentTablet,
+              ]}
+            >
+              {children}
+            </View>
+          )}
         </Animated.View>
       </View>
     </Modal>
@@ -218,6 +241,13 @@ const styles = StyleSheet.create({
   },
 
   sheetContent: {
+    paddingTop: 14,
+    paddingBottom: 20,
+  },
+
+  sheetContentPlain: {
+    flex: 1,
+    minHeight: 0,
     paddingTop: 14,
     paddingBottom: 20,
   },

@@ -1,8 +1,8 @@
-import { getAccessToken, registerPushDevice } from "@/lib/api"; // adjust path to match your project
+import { getAccessToken, registerPushDevice } from "@/lib/api";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
-import { useEffect, useState } from "react";
-import { Platform } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AppState, Platform } from "react-native";
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -13,11 +13,20 @@ Notifications.setNotificationHandler({
   }),
 });
 
-function handleRegistrationError(errorMessage: string): never {
-  throw new Error(errorMessage);
+function pushError(message: string): Error {
+  return new Error(message);
 }
 
+/* Wait longer after each failed registration; the app may be offline for a while. */
+const RETRY_DELAYS_MS = [10_000, 30_000, 60_000, 120_000, 300_000];
+
+/**
+ * Request permission, obtain the Expo push token and register it with the
+ * backend. Safe to call repeatedly: registration is an upsert by token.
+ */
 export async function registerForPushNotificationsAsync(): Promise<string> {
+  if (Platform.OS === "web") return "";
+
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("default", {
       name: "default",
@@ -34,16 +43,16 @@ export async function registerForPushNotificationsAsync(): Promise<string> {
     finalStatus = status;
   }
   if (finalStatus !== "granted") {
-    handleRegistrationError(
-      "Permission not granted to get push token for push notification!",
-    );
+    const denied = pushError("Notification permission was not granted.");
+    denied.name = "PushPermissionError";
+    throw denied;
   }
 
   const projectId =
     Constants?.expoConfig?.extra?.eas?.projectId ??
     Constants?.easConfig?.projectId;
   if (!projectId) {
-    handleRegistrationError("Project ID not found");
+    throw pushError("EAS project ID is not configured.");
   }
 
   const pushTokenString = (
@@ -59,37 +68,129 @@ export async function registerForPushNotificationsAsync(): Promise<string> {
   return pushTokenString;
 }
 
+/*
+ * Registration is a device-wide, idempotent upsert — but `getExpoPushTokenAsync`
+ * re-emits the native token event, so the listener below calls back into us
+ * while the first registration is still in flight. Without this guard one
+ * launch fires ~15 identical POSTs. Single-flight plus a short floor keeps it
+ * at one.
+ */
+let registrationInFlight: Promise<string> | null = null;
+let lastRegistered: { token: string; at: number } | null = null;
+const REGISTER_DEDUPE_MS = 60_000;
+let lastDeviceToken: string | null = null;
+
+export function registerDevicePushToken(force = false): Promise<string> {
+  if (registrationInFlight) return registrationInFlight;
+
+  if (
+    !force &&
+    lastRegistered &&
+    Date.now() - lastRegistered.at < REGISTER_DEDUPE_MS
+  ) {
+    return Promise.resolve(lastRegistered.token);
+  }
+
+  registrationInFlight = registerForPushNotificationsAsync()
+    .then((token) => {
+      lastRegistered = { token, at: Date.now() };
+      return token;
+    })
+    .finally(() => {
+      registrationInFlight = null;
+    });
+
+  return registrationInFlight;
+}
+
+/**
+ * Registers this device once per signed-in session and again if the native
+ * token rolls over. Notification *display* is handled by
+ * ``components/PushNotifications.tsx`` so taps can navigate.
+ *
+ * Sign-in can happen while the network is still coming up (cold start on a
+ * flaky connection) or while the backend is restarting, so a failed attempt is
+ * retried with backoff and again whenever the app returns to the foreground.
+ */
 export function usePushRegistration(isLoggedIn: boolean) {
   const [expoPushToken, setExpoPushToken] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [notification, setNotification] = useState<
-    Notifications.Notification | undefined
-  >(undefined);
+  const registeredFor = useRef(false);
 
   useEffect(() => {
-    if (!isLoggedIn) return;
+    if (!isLoggedIn) {
+      registeredFor.current = false;
+      setExpoPushToken("");
+      return;
+    }
     if (!getAccessToken()) return;
 
-    registerForPushNotificationsAsync()
-      .then((token) => setExpoPushToken(token))
-      .catch((e: any) => setError(e?.message ?? String(e)));
+    let cancelled = false;
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const notificationListener = Notifications.addNotificationReceivedListener(
-      (notif) => {
-        setNotification(notif);
-      },
-    );
+    const clearRetry = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
 
-    const responseListener =
-      Notifications.addNotificationResponseReceivedListener((response) => {
-        console.log(response);
-      });
+    const register = async () => {
+      clearRetry();
+      if (cancelled || registeredFor.current) return;
+
+      try {
+        const token = await registerDevicePushToken();
+        if (cancelled) return;
+        registeredFor.current = true;
+        attempt = 0;
+        setExpoPushToken(token);
+        setError(null);
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : String(err));
+
+        // Permission is denied, not unreachable: timers would only burn
+        // battery. A foreground return still retries, which picks the case up
+        // after the user enables notifications in Settings.
+        if (err instanceof Error && err.name === "PushPermissionError") return;
+
+        const delay =
+          RETRY_DELAYS_MS[attempt] ??
+          RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
+        attempt += 1;
+        retryTimer = setTimeout(() => void register(), delay);
+      }
+    };
+
+    void register();
+
+    // FCM/APNs can rotate the underlying token; re-register when it does. The
+    // listener also fires from our own token fetch, so compare first.
+    const tokenListener = Notifications.addPushTokenListener((deviceToken) => {
+      const next =
+        typeof deviceToken === "string" ? deviceToken : JSON.stringify(deviceToken);
+      if (next === lastDeviceToken) return;
+      lastDeviceToken = next;
+      void register();
+    });
+
+    // The most common failure is "launched offline". Coming back to the
+    // foreground is exactly when the connection is likely to be back.
+    const appStateListener = AppState.addEventListener("change", (state) => {
+      if (state !== "active" || registeredFor.current) return;
+      attempt = 0;
+      void register();
+    });
 
     return () => {
-      notificationListener.remove();
-      responseListener.remove();
+      cancelled = true;
+      clearRetry();
+      tokenListener.remove();
+      appStateListener.remove();
     };
   }, [isLoggedIn]);
 
-  return { expoPushToken, error, notification };
+  return { expoPushToken, error, isRegistered: registeredFor.current };
 }

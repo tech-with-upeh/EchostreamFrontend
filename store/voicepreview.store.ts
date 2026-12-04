@@ -1,4 +1,5 @@
 import { getVoicePreview } from "@/lib/voice";
+import { ensurePreviewAudioMode } from "@/lib/audio-mode";
 import { createAudioPlayer, type AudioPlayer } from "expo-audio";
 import { create } from "zustand";
 
@@ -8,7 +9,11 @@ interface VoicePreviewState {
 
   player: AudioPlayer | null;
 
-  playPreview: (voiceId: string, voice: string) => Promise<void>;
+  playPreview: (
+    voiceId: string,
+    provider: "edge" | "fish",
+    options?: { text?: string; variant?: string },
+  ) => Promise<void>;
   stopPreview: () => void;
   cleanup: () => void;
 }
@@ -42,6 +47,10 @@ export const useVoicePreviewStore = create<VoicePreviewState>((set, get) => {
   let activeSubscription: { remove: () => void } | null = null;
 
   const stop = () => {
+    // Invalidate any request still awaiting the preview URL or the audio
+    // mode, so a stop/unmount cannot be followed by that request playing.
+    requestSeq += 1;
+
     const player = get().player;
     disposePlayer(player, activeSubscription ?? undefined);
     activeSubscription = null;
@@ -58,7 +67,7 @@ export const useVoicePreviewStore = create<VoicePreviewState>((set, get) => {
     loadingVoiceId: null,
     player: null,
 
-    playPreview: async (voiceId, provider) => {
+    playPreview: async (voiceId, provider, options) => {
       const current = get();
 
       // Tapping the currently playing OR currently loading voice cancels it.
@@ -70,10 +79,11 @@ export const useVoicePreviewStore = create<VoicePreviewState>((set, get) => {
         return;
       }
 
-      const myRequestId = ++requestSeq;
-
       // Stop anything currently playing/loading before starting a new one.
+      // `stop` also cancels any request that is still in flight.
       stop();
+
+      const myRequestId = ++requestSeq;
 
       set({
         player: null,
@@ -85,7 +95,9 @@ export const useVoicePreviewStore = create<VoicePreviewState>((set, get) => {
       try {
         audioPath = await getVoicePreview(
           voiceId,
-          provider == "fish" ? "fish" : "edge",
+          provider === "fish" ? "fish" : "edge",
+          options?.text,
+          options?.variant,
         );
       } catch (error) {
         // Only clear loading state if we're still the active request.
@@ -97,6 +109,13 @@ export const useVoicePreviewStore = create<VoicePreviewState>((set, get) => {
 
       // A newer playPreview/stop call has taken over while we awaited —
       // don't touch state, and don't even create a player.
+      if (requestSeq !== myRequestId) {
+        return;
+      }
+
+      // Without this, iOS mutes previews while the ringer switch is silent.
+      await ensurePreviewAudioMode();
+
       if (requestSeq !== myRequestId) {
         return;
       }

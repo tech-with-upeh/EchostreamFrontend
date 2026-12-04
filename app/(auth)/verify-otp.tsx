@@ -1,6 +1,7 @@
-import AuthShell from "@/components/AuthShell";
+import AuthShell, { useAuthKeyboardScroll } from "@/components/AuthShell";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { resendVerification, setAuthTokens, verifyEmailCode } from "@/lib/api";
+import { resendVerification, verifyEmailCode } from "@/lib/api";
+import { useAuthStore } from "@/store/auth.store";
 import { reportError } from "@/store/error.store";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -41,8 +42,10 @@ export default function VerifyOtpScreen() {
   const [digits, setDigits] = useState<string[]>(Array(OTP_LENGTH).fill(""));
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState(RESEND_SECONDS);
-  const inputRefs = useRef<Array<TextInput | null>>([]);
-  const [isLoading, setisLoading] = useState(false);
+  const inputRefs = useRef<(TextInput | null)[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const setSession = useAuthStore((state) => state.setSession);
 
   const code = digits.join("");
   const isComplete = code.length === OTP_LENGTH;
@@ -92,19 +95,23 @@ export default function VerifyOtpScreen() {
   };
 
   const handleResend = async () => {
-    if (secondsLeft > 0) return;
+    if (secondsLeft > 0 || resending) return;
     if (!email) {
       return reportError("Please enter a valid email address.");
     }
+    setResending(true);
     try {
-      const req = await resendVerification(email || "");
-      if (req.status != "success") {
+      const req = await resendVerification(email);
+      if (req.status !== "success") {
         return reportError("Please enter a valid email address.");
       }
-    } catch (error) {
-      return reportError(error);
-    } finally {
+      // Only start the countdown once the code actually went out; a failed
+      // request must leave the link tappable so it can be retried.
       setSecondsLeft(RESEND_SECONDS);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setResending(false);
     }
   };
 
@@ -121,26 +128,33 @@ export default function VerifyOtpScreen() {
       -1,
       true,
     );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const glowStyle = useAnimatedStyle(() => ({
     shadowOpacity: 0.22 + glowPulse.value * 0.28,
   }));
 
   const handleVerify = async () => {
-    if (!isComplete) return;
+    if (!isComplete || isLoading) return;
     if (!/^\S+@\S+\.\S+$/.test(email || ""))
       return reportError("Please enter a valid email address.");
     if (flow === "reset") {
       router.push({ pathname: "/reset-password", params: { email, code } });
     } else {
       try {
+        setIsLoading(true);
         const tokens = await verifyEmailCode(email || "", code);
         if (!tokens.access_token || !tokens.refresh_token)
           throw new Error("The server returned an invalid login response.");
-        setAuthTokens(tokens);
+        // setSession, not the raw setAuthTokens helper: that one only writes
+        // the tokens, leaving isAuthenticated false — so the next guarded route
+        // (pricing → onboarding) bounces straight back to the splash screen.
+        await setSession(tokens);
         router.replace("/pricing");
       } catch (error) {
         reportError(error, "Unable to verify your email. Please try again.");
+      } finally {
+        setIsLoading(false);
       }
     }
   };
@@ -207,6 +221,7 @@ export default function VerifyOtpScreen() {
         >
           <Pressable
             onPress={handleVerify}
+            disabled={isLoading}
             onPressIn={() => (ctaScale.value = withSpring(0.96, SPRING))}
             onPressOut={() => (ctaScale.value = withSpring(1, SPRING))}
           >
@@ -245,14 +260,14 @@ export default function VerifyOtpScreen() {
               </Text>
             </Text>
           ) : (
-            <Pressable onPress={handleResend}>
+            <Pressable onPress={handleResend} disabled={resending}>
               <Text
                 style={[
                   styles.resendText,
                   { color: theme.primaryDim, fontWeight: "700" },
                 ]}
               >
-                Resend Code
+                {resending ? "Sending…" : "Resend Code"}
               </Text>
             </Pressable>
           )}
@@ -283,6 +298,8 @@ function OtpBox({
   autoFocus,
   theme,
 }: OtpBoxProps) {
+  const scrollToInput = useAuthKeyboardScroll();
+  const localRef = useRef<TextInput | null>(null);
   const scale = useSharedValue(1);
   const boxStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -290,6 +307,7 @@ function OtpBox({
 
   useEffect(() => {
     scale.value = withSpring(focused ? 1.06 : 1, SPRING);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused]);
 
   return (
@@ -304,10 +322,16 @@ function OtpBox({
       ]}
     >
       <TextInput
-        ref={inputRef}
+        ref={(node) => {
+          localRef.current = node;
+          inputRef(node);
+        }}
         value={value}
         onChangeText={onChangeText}
-        onFocus={onFocus}
+        onFocus={() => {
+          onFocus();
+          scrollToInput(localRef.current);
+        }}
         onKeyPress={({ nativeEvent }) =>
           nativeEvent.key === "Backspace" && onKeyPressBackspace()
         }

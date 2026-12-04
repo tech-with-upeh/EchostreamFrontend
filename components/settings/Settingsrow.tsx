@@ -6,10 +6,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 interface SettingsRowProps {
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
+  /** Optional current value shown on the right, e.g. the active language. */
+  value?: string;
   onPress: () => void;
 }
 
-export default function SettingsRow({ icon, label, onPress }: SettingsRowProps) {
+export default function SettingsRow({ icon, label, value, onPress }: SettingsRowProps) {
   const { theme } = useAppTheme();
 
   return (
@@ -25,7 +27,18 @@ export default function SettingsRow({ icon, label, onPress }: SettingsRowProps) 
         <Ionicons name={icon} size={20} color={theme.onSurface} />
         <Text style={[styles.label, { color: theme.onSurface }]}>{label}</Text>
       </View>
-      <Ionicons name="chevron-forward" size={18} color={theme.onSurfaceVariant} />
+      <View style={styles.right}>
+        {value ? (
+          <Text style={[styles.value, { color: theme.onSurfaceVariant }]}>
+            {value}
+          </Text>
+        ) : null}
+        <Ionicons
+          name="chevron-forward"
+          size={18}
+          color={theme.onSurfaceVariant}
+        />
+      </View>
     </Pressable>
   );
 }
@@ -45,6 +58,15 @@ const styles = StyleSheet.create({
   },
   label: {
     fontSize: 15,
+    fontWeight: '600',
+  },
+  right: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  value: {
+    fontSize: 13,
     fontWeight: '600',
   },
 });

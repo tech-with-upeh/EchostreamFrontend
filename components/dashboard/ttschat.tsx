@@ -10,9 +10,10 @@ import { usePreferencesStore } from "@/store/preference.store";
 import { useUserStore } from "@/store/user.store";
 import { useVoicesStore } from "@/store/voice.store";
 import { useVoicePreviewStore } from "@/store/voicepreview.store";
+import { useTranslation } from "react-i18next";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import Slider from "@react-native-community/slider";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import React, {
   useCallback,
   useEffect,
@@ -80,33 +81,34 @@ type AllowedUserType = "all" | "subscriber" | "moderator" | "moderator_and_up";
 
 const ALLOWED_USER_OPTIONS: {
   key: AllowedUserType;
-  label: string;
+  labelKey: string;
   premium: boolean;
 }[] = [
   {
     key: "all",
-    label: "All Users",
+    labelKey: "ttsChat.allUsers",
     premium: false,
   },
   {
     key: "subscriber",
-    label: "Subscribers",
+    labelKey: "ttsChat.subscribers",
     premium: true,
   },
   {
     key: "moderator",
-    label: "Moderators",
+    labelKey: "ttsChat.moderators",
     premium: true,
   },
   {
     key: "moderator_and_up",
-    label: "Moderators & Up",
+    labelKey: "ttsChat.moderatorsUp",
     premium: true,
   },
 ];
 
 export default function TtsChatTab() {
   const { theme } = useAppTheme();
+  const { t } = useTranslation();
   const router = useRouter();
 
   const user = useUserStore((state) => state.user);
@@ -123,6 +125,11 @@ export default function TtsChatTab() {
 
   const { playingVoiceId, loadingVoiceId, playPreview, stopPreview } =
     useVoicePreviewStore();
+
+  // Switching tabs or leaving the screen must not leave a preview playing.
+  useFocusEffect(
+    useCallback(() => () => stopPreview(), [stopPreview]),
+  );
 
   /*
    * Local control values. They are synchronized from the server-backed
@@ -349,6 +356,7 @@ export default function TtsChatTab() {
       language: "Choose a voice",
       isPremium: false,
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     selectedVoice,
     preferences?.tts_provider,
@@ -483,7 +491,7 @@ export default function TtsChatTab() {
           },
         ]}
       >
-        Voice settings
+        {t("ttsChat.voiceSettings")}
       </Text>
 
       <View
@@ -562,7 +570,7 @@ export default function TtsChatTab() {
 
         {selectedVoiceInfo.isPremium && premiumLocked && (
           <PremiumBanner
-            title="You're using a Premium Voice. Upgrade to unlock!"
+            title={t("ttsChat.premiumVoice")}
             onPress={() => router.push("/pricing")}
           />
         )}
@@ -577,7 +585,7 @@ export default function TtsChatTab() {
         />
 
         <SliderBlock
-          label="Volume"
+          label={t("ttsChat.volume")}
           value={volume}
           display={`${Math.round(volume * 100)}%`}
           min={0}
@@ -591,7 +599,7 @@ export default function TtsChatTab() {
         />
 
         <SliderBlock
-          label="Speed"
+          label={t("ttsChat.speed")}
           value={speed}
           display={`${speed.toFixed(2)}x`}
           min={0.5}
@@ -605,7 +613,7 @@ export default function TtsChatTab() {
         />
 
         <Stepper
-          label="Pitch"
+          label={t("ttsChat.pitch")}
           value={pitch}
           onChange={handlePitchChange}
           min={PITCH_MIN}
@@ -653,10 +661,10 @@ export default function TtsChatTab() {
             ]}
           >
             {isPreviewLoading
-              ? "Loading…"
+              ? t("common.loading")
               : isPreviewPlaying
-                ? "Playing…"
-                : "Voice Preview"}
+                ? t("ttsChat.playing")
+                : t("ttsChat.voicePreview")}
           </Text>
         </Pressable>
       </View>
@@ -672,7 +680,7 @@ export default function TtsChatTab() {
             },
           ]}
         >
-          Message Filters
+          {t("ttsChat.messageFilters")}
         </Text>
 
         {filtersLocked && (
@@ -707,7 +715,7 @@ export default function TtsChatTab() {
               color={theme.onSurfaceVariant}
             />
           }
-          label="Convert Emojis to Words"
+          label={t("ttsChat.emojisToWords")}
           subtitle='e.g. "🔥" becomes "fire"'
           value={convertEmojis}
           onValueChange={() =>
@@ -734,8 +742,8 @@ export default function TtsChatTab() {
               color={theme.onSurfaceVariant}
             />
           }
-          label="Filter Profanity"
-          subtitle="Skip messages containing blocked words"
+          label={t("ttsChat.filterProfanity")}
+          subtitle={t("ttsChat.filterProfanityBody")}
           value={filterProfanity}
           onValueChange={() =>
             updateTogglePreference("filter_profanity", !filterProfanity)
@@ -761,8 +769,8 @@ export default function TtsChatTab() {
               color={theme.onSurfaceVariant}
             />
           }
-          label="Require Command Prefix"
-          subtitle="Only read messages that start with a command"
+          label={t("ttsChat.commandPrefix")}
+          subtitle={t("ttsChat.commandPrefixBody")}
           value={requireCommand}
           onValueChange={() =>
             updateTogglePreference("require_command_prefix", !requireCommand)
@@ -781,7 +789,7 @@ export default function TtsChatTab() {
         />
 
         <Stepper
-          label="Max Message Length"
+          label={t("ttsChat.maxLength")}
           value={maxMessageLength}
           onChange={handleMaxMessageLength}
           min={20}
@@ -803,7 +811,7 @@ export default function TtsChatTab() {
             },
           ]}
         >
-          Allowed Users
+          {t("ttsChat.allowedUsers")}
         </Text>
 
         {premiumLocked && (
@@ -838,7 +846,7 @@ export default function TtsChatTab() {
           return (
             <React.Fragment key={option.key}>
               <ToggleRow
-                label={option.label}
+                label={t(option.labelKey)}
                 value={isEnabled}
                 onValueChange={() => toggleAllowedUser(option.key)}
                 disabled={disabled}
@@ -870,7 +878,7 @@ export default function TtsChatTab() {
             },
           ]}
         >
-          Loading available voices…
+          {t("ttsChat.loadingVoices")}
         </Text>
       )}
     </ScrollView>

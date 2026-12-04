@@ -2,6 +2,7 @@ import { useAppTheme } from '@/hooks/use-theme-color';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
 interface UpgradeToProCardProps {
@@ -10,6 +11,7 @@ interface UpgradeToProCardProps {
 
 export default function UpgradeToProCard({ onPress }: UpgradeToProCardProps) {
   const { theme } = useAppTheme();
+  const { t } = useTranslation();
 
   return (
     <Pressable onPress={onPress}>
@@ -20,12 +22,12 @@ export default function UpgradeToProCard({ onPress }: UpgradeToProCardProps) {
         style={styles.proCard}
       >
         <MaterialCommunityIcons name="crown" size={22} color={theme.buttonText} style={styles.crownIcon} />
-        <Text style={[styles.proTitle, { color: theme.buttonText }]}>Upgrade to Pro!</Text>
+        <Text style={[styles.proTitle, { color: theme.buttonText }]}>{t('dashboard.upgradeTitle')}</Text>
         <Text style={[styles.proSubtitle, { color: theme.buttonText }]}>
-          Enjoy all benefits without any restrictions.
+          {t('dashboard.upgradeBody')}
         </Text>
         <Pressable onPress={onPress} style={[styles.proButton, { backgroundColor: theme.surface }]}>
-          <Text style={[styles.proButtonText, { color: theme.primary }]}>Upgrade</Text>
+          <Text style={[styles.proButtonText, { color: theme.primary }]}>{t('dashboard.upgradeCta')}</Text>
         </Pressable>
       </LinearGradient>
     </Pressable>

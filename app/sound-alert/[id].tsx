@@ -155,6 +155,8 @@ export default function SoundAlertScreen() {
   const stopSystemSoundPreview = useSystemSoundsStore(
     (state) => state.stopPreview,
   );
+  const systemSoundsLoading = useSystemSoundsStore((state) => state.isLoading);
+  const systemSoundsError = useSystemSoundsStore((state) => state.error);
 
   const userSounds = useUserSoundsStore((state) => state.userSounds);
   const fetchUserSounds = useUserSoundsStore((state) => state.fetchUserSounds);
@@ -169,6 +171,7 @@ export default function SoundAlertScreen() {
   );
   const playUserSoundPreview = useUserSoundsStore((state) => state.playPreview);
   const stopUserSoundPreview = useUserSoundsStore((state) => state.stopPreview);
+  const userSoundsLoading = useUserSoundsStore((state) => state.isLoading);
 
   useEffect(() => {
     fetchPreferences().catch((error) => {
@@ -373,7 +376,7 @@ export default function SoundAlertScreen() {
         language:
           selectedFishVoice.languages?.[0] ??
           selectedFishVoice.locale ??
-          "Fish voice",
+          "Unknown",
       };
     }
 
@@ -500,11 +503,32 @@ export default function SoundAlertScreen() {
   const openSoundPicker = () => {
     setSoundSearch("");
     setSoundSheetVisible(true);
+
+    // Built-in sounds can be added at any time, and an earlier empty/failed
+    // fetch must not hide them for the rest of the session.
+    fetchSystemSounds(true).catch((error) => {
+      reportError("Failed to load system sounds: " + error);
+    });
   };
 
   const closeSoundPicker = () => {
+    stopSystemSoundPreview();
     setSoundSheetVisible(false);
     setSoundSearch("");
+  };
+
+  const openCustomSoundPicker = () => {
+    setCustomSoundSheetVisible(true);
+
+    // Same reason: pick up sounds uploaded from another device/session.
+    fetchUserSounds(true).catch((error) => {
+      reportError("Failed to load your sounds: " + error);
+    });
+  };
+
+  const closeCustomSoundPicker = () => {
+    stopUserSoundPreview();
+    setCustomSoundSheetVisible(false);
   };
 
   const selectSystemSound = (soundId: number) => {
@@ -513,7 +537,7 @@ export default function SoundAlertScreen() {
     closeSoundPicker();
   };
 
-  const MAX_SOUND_SIZE = 2 * 1024 * 1024; // 10 MB
+  const MAX_SOUND_SIZE = 10 * 1024 * 1024; // matches the backend's 10 MB limit
 
   const pickAndUploadSound = async () => {
     const result = await DocumentPicker.getDocumentAsync({
@@ -546,7 +570,7 @@ export default function SoundAlertScreen() {
       setCustomAudioId(String(uploaded.id));
       setCustomAudioUrl(uploaded.public_url);
 
-      setCustomSoundSheetVisible(false);
+      closeCustomSoundPicker();
     } catch (error) {
       reportError("Failed to upload sound: " + error);
     }
@@ -560,8 +584,7 @@ export default function SoundAlertScreen() {
     setCustomAudioId(String(sound.id));
     setCustomAudioUrl(sound.public_url);
 
-    stopUserSoundPreview();
-    setCustomSoundSheetVisible(false);
+    closeCustomSoundPicker();
   };
 
   const save = async () => {
@@ -1104,12 +1127,20 @@ export default function SoundAlertScreen() {
                   </View>
 
                   <Pressable
-                    onPress={() =>
+                    hitSlop={8}
+                    onPress={(event) => {
+                      // The row itself opens the picker; a nested Pressable
+                      // must swallow the press or tapping play would reopen
+                      // the sheet and stop the sound it just started.
+                      event.stopPropagation();
+
                       playSystemSoundPreview(
                         selectedSound.id,
                         selectedSound.public_url,
-                      )
-                    }
+                      ).catch((error) => {
+                        reportError("Couldn't play that sound: " + error);
+                      });
+                    }}
                   >
                     <Ionicons
                       name={
@@ -1153,7 +1184,7 @@ export default function SoundAlertScreen() {
                       },
                     ]}
                   >
-                    Pick from EchoStream's built-in sound library
+                    Pick from EchoStream&apos;s built-in sound library
                   </Text>
                 </Pressable>
               )}
@@ -1233,7 +1264,7 @@ export default function SoundAlertScreen() {
               >
                 {customAudioId && customAudioUrl ? (
                   <Pressable
-                    onPress={() => setCustomSoundSheetVisible(true)}
+                    onPress={openCustomSoundPicker}
                     style={styles.selected}
                   >
                     <View style={styles.soundIcon}>
@@ -1259,12 +1290,18 @@ export default function SoundAlertScreen() {
                     </View>
 
                     <Pressable
-                      onPress={() =>
+                      hitSlop={8}
+                      onPress={(event) => {
+                        // The row opens the picker; keep the play tap local.
+                        event.stopPropagation();
+
                         playUserSoundPreview(
                           Number(customAudioId),
                           customAudioUrl,
-                        )
-                      }
+                        ).catch((error) => {
+                          reportError("Couldn't play that sound: " + error);
+                        });
+                      }}
                     >
                       {loadingUserSoundId === Number(customAudioId) ? (
                         <ActivityIndicator size="small" color={theme.primary} />
@@ -1289,7 +1326,7 @@ export default function SoundAlertScreen() {
                   </Pressable>
                 ) : (
                   <Pressable
-                    onPress={() => setCustomSoundSheetVisible(true)}
+                    onPress={openCustomSoundPicker}
                     disabled={uploading}
                     style={[
                       styles.upload,
@@ -1324,7 +1361,7 @@ export default function SoundAlertScreen() {
                         },
                       ]}
                     >
-                      Upload a new file or pick one you've used before
+                      Upload a new file or pick one you&apos;ve used before
                     </Text>
                   </Pressable>
                 )}
@@ -1380,6 +1417,7 @@ export default function SoundAlertScreen() {
         icon="mic-outline"
         onClose={closeVoicePicker}
         maxHeight={0.85}
+        scrollable={false}
       >
         <View style={styles.pickerHeader}>
           <View style={{ flex: 1 }}>
@@ -1401,6 +1439,7 @@ export default function SoundAlertScreen() {
         <FlatList
           data={filteredVoices}
           keyExtractor={(v) => v.key}
+          style={styles.pickerList}
           contentContainerStyle={styles.pickerListContent}
           keyboardShouldPersistTaps="handled"
           renderItem={({ item }) => {
@@ -1471,11 +1510,12 @@ export default function SoundAlertScreen() {
         icon="musical-notes-outline"
         onClose={closeSoundPicker}
         maxHeight={0.85}
+        scrollable={false}
       >
         <View style={styles.pickerHeader}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.pickerSub, { color: theme.onSurfaceVariant }]}>
-              One of EchoStream's built-in sounds for this alert.
+              One of EchoStream&apos;s built-in sounds for this alert.
             </Text>
           </View>
         </View>
@@ -1491,8 +1531,60 @@ export default function SoundAlertScreen() {
         <FlatList
           data={filteredSounds}
           keyExtractor={(s) => String(s.id)}
+          style={styles.pickerList}
           contentContainerStyle={styles.pickerListContent}
           keyboardShouldPersistTaps="handled"
+          ListEmptyComponent={
+            systemSoundsLoading ? (
+              <View style={styles.emptySounds}>
+                <ActivityIndicator size="small" color={theme.primary} />
+
+                <Text
+                  style={[
+                    styles.emptySoundsText,
+                    { color: theme.onSurfaceVariant },
+                  ]}
+                >
+                  Loading sounds…
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.emptySounds}>
+                <Ionicons
+                  name="musical-notes-outline"
+                  size={30}
+                  color={theme.onSurfaceVariant}
+                />
+
+                <Text
+                  style={[
+                    styles.emptySoundsText,
+                    { color: theme.onSurfaceVariant, textAlign: "center" },
+                  ]}
+                >
+                  {soundSearch.trim()
+                    ? "No sounds match that search"
+                    : (systemSoundsError ??
+                      "No system sounds are available yet")}
+                </Text>
+
+                {!soundSearch.trim() && (
+                  <Pressable
+                    onPress={() => {
+                      fetchSystemSounds(true).catch((error) => {
+                        reportError("Failed to load system sounds: " + error);
+                      });
+                    }}
+                    hitSlop={8}
+                  >
+                    <Text style={{ color: theme.primary, fontWeight: "700" }}>
+                      Refresh
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )
+          }
           renderItem={({ item }) => {
             const selected = selectedSoundId === item.id;
 
@@ -1532,9 +1624,18 @@ export default function SoundAlertScreen() {
                 </View>
 
                 <Pressable
-                  onPress={() =>
-                    playSystemSoundPreview(item.id, item.public_url)
-                  }
+                  hitSlop={8}
+                  onPress={(event) => {
+                    // Without this the row's own onPress still fires and
+                    // immediately closes the sheet + stops the preview.
+                    event.stopPropagation();
+
+                    playSystemSoundPreview(item.id, item.public_url).catch(
+                      (error) => {
+                        reportError("Couldn't play that sound: " + error);
+                      },
+                    );
+                  }}
                 >
                   <Ionicons
                     name={
@@ -1565,13 +1666,14 @@ export default function SoundAlertScreen() {
         visible={customSoundSheetVisible}
         title="Custom audio"
         icon="cloud-upload-outline"
-        onClose={() => setCustomSoundSheetVisible(false)}
+        onClose={closeCustomSoundPicker}
         maxHeight={0.85}
+        scrollable={false}
       >
         <View style={styles.pickerHeader}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.pickerSub, { color: theme.onSurfaceVariant }]}>
-              Upload a new file or reuse one you've already added.
+              Upload a new file or reuse one you&apos;ve already added.
             </Text>
           </View>
         </View>
@@ -1617,10 +1719,24 @@ export default function SoundAlertScreen() {
         <FlatList
           data={userSounds ?? []}
           keyExtractor={(sound) => String(sound.id)}
+          style={styles.pickerList}
           contentContainerStyle={styles.pickerListContent}
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={
-            !uploading ? (
+            uploading ? null : userSoundsLoading ? (
+              <View style={styles.emptySounds}>
+                <ActivityIndicator size="small" color={theme.primary} />
+
+                <Text
+                  style={[
+                    styles.emptySoundsText,
+                    { color: theme.onSurfaceVariant },
+                  ]}
+                >
+                  Loading sounds…
+                </Text>
+              </View>
+            ) : (
               <View style={styles.emptySounds}>
                 <Ionicons
                   name="musical-notes-outline"
@@ -1639,7 +1755,7 @@ export default function SoundAlertScreen() {
                   No custom sounds yet
                 </Text>
               </View>
-            ) : null
+            )
           }
           renderItem={({ item }) => {
             const selected = customAudioId === String(item.id);
@@ -1683,7 +1799,11 @@ export default function SoundAlertScreen() {
                   onPress={(event) => {
                     event.stopPropagation();
 
-                    playUserSoundPreview(item.id, item.public_url);
+                    playUserSoundPreview(item.id, item.public_url).catch(
+                      (error) => {
+                        reportError("Couldn't play that sound: " + error);
+                      },
+                    );
                   }}
                   hitSlop={8}
                 >
@@ -1987,6 +2107,11 @@ const styles = StyleSheet.create({
   pickerSearchWrapper: {
     paddingHorizontal: 20,
     marginBottom: 8,
+  },
+
+  pickerList: {
+    flex: 1,
+    minHeight: 0,
   },
 
   pickerListContent: {

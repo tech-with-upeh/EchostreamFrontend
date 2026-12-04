@@ -1,10 +1,13 @@
 import { useAppTheme } from "@/hooks/use-theme-color";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import React, { ReactNode } from "react";
+import React, { ReactNode, useCallback, useEffect, useRef } from "react";
 import {
   Keyboard,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
+  ScrollView,
   StatusBar,
   StyleSheet,
   View,
@@ -15,6 +18,36 @@ import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
+
+/** Anything with `measureInWindow` — TextInput, View, ScrollView… */
+type Measurable = {
+  measureInWindow: (
+    callback: (x: number, y: number, width: number, height: number) => void,
+  ) => void;
+};
+
+type ScrollToInput = (input: Measurable | null) => void;
+
+/*
+ * The screen that renders <AuthShell> sits ABOVE the shell in the tree, so a
+ * React context cannot reach it. Only one auth form is mounted at a time, so a
+ * module-level slot registered by the mounted shell is enough.
+ */
+const keyboardScroll: { current: ScrollToInput } = { current: () => {} };
+
+/**
+ * Scroll the auth form so a focused input stays above the keyboard.
+ *
+ * Usage, on every TextInput inside an AuthShell:
+ *   const scrollToInput = useAuthKeyboardScroll();
+ *   <TextInput ref={inputRef} onFocus={() => scrollToInput(inputRef.current)} />
+ */
+export function useAuthKeyboardScroll(): ScrollToInput {
+  return useCallback<ScrollToInput>(
+    (input) => keyboardScroll.current(input),
+    [],
+  );
+}
 
 interface AuthShellProps {
   /** Show a circular back button floating over the gradient, top-left. */
@@ -66,6 +99,8 @@ export default function AuthShell({
 }: AuthShellProps) {
   const { theme, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollView>(null);
+  const scrollY = useRef(0);
 
   /*
    * useWindowDimensions instead of Dimensions.get()
@@ -88,6 +123,55 @@ export default function AuthShell({
    *   >= 600
    */
   const isTablet = width >= 600;
+
+  /*
+   * Scroll a focused input above the keyboard.
+   *
+   * Measurements are absolute (window) coordinates, so they are independent of
+   * the current scroll offset and of the bottom-anchored sheet layout. This
+   * also avoids `scrollResponderScrollNativeHandleToKeyboard`, which never
+   * learns the keyboard height on Android and therefore does nothing there.
+   *
+   * The timer lets the keyboard finish animating; measuring earlier would use
+   * the pre-keyboard viewport.
+   */
+  const scrollToInput = useCallback<ScrollToInput>((input) => {
+    if (!input) return;
+
+    setTimeout(() => {
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+
+      input.measureInWindow((_x, inputY, _w, inputHeight) => {
+        (scroller as unknown as Measurable).measureInWindow(
+          (_sx, viewportY, _sw, viewportHeight) => {
+            const keyboard = Keyboard.metrics();
+            const visibleBottom = keyboard?.screenY
+              ? Math.min(viewportY + viewportHeight, keyboard.screenY)
+              : viewportY + viewportHeight;
+            const margin = 28;
+            const overflow = inputY + inputHeight + margin - visibleBottom;
+
+            if (overflow > 0) {
+              scroller.scrollTo({
+                y: Math.max(0, scrollY.current + overflow),
+                animated: true,
+              });
+            }
+          },
+        );
+      });
+    }, 250);
+  }, []);
+
+  useEffect(() => {
+    keyboardScroll.current = scrollToInput;
+    return () => {
+      if (keyboardScroll.current === scrollToInput) {
+        keyboardScroll.current = () => {};
+      }
+    };
+  }, [scrollToInput]);
 
   /*
    * Landscape is useful because an iPad landscape
@@ -219,84 +303,111 @@ export default function AuthShell({
             MAIN LAYOUT
             ======================================================= */}
 
-        <View
-          style={[
-            styles.mainWrapper,
-
-            isTablet ? styles.mainWrapperTablet : styles.mainWrapperPhone,
-          ]}
+        <KeyboardAvoidingView
+          style={styles.flex}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          keyboardVerticalOffset={Platform.OS === "ios" ? 8 : 0}
         >
-          {/* =====================================================
-              HERO / HEADER
-              ===================================================== */}
-
-          <View
-            style={[
-              styles.aboveSheetWrapper,
-
-              isTablet && styles.aboveSheetWrapperTablet,
-
-              isTablet && {
-                width: panelWidth,
-              },
+          <ScrollView
+            ref={scrollRef}
+            style={styles.flex}
+            contentContainerStyle={[
+              styles.scrollContent,
+              isTablet && styles.scrollContentTablet,
             ]}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onScroll={(event) => {
+              scrollY.current = event.nativeEvent.contentOffset.y;
+            }}
           >
-            {aboveSheet}
-          </View>
+            {/*
+             * Flexible spacer.
+             *
+             * When the content is short it fills the leftover space and keeps
+             * the sheet anchored to the bottom (phone) / centred (tablet).
+             * When the keyboard opens or the form grows, it collapses to zero
+             * and the whole form becomes scrollable — instead of the keyboard
+             * hiding the lower fields.
+             */}
+            <View style={styles.spacer} />
 
-          {/* =====================================================
-              AUTH SURFACE
-              ===================================================== */}
+            {/* =====================================================
+                HERO / HEADER
+                ===================================================== */}
 
-          <Animated.View
-            entering={FadeInUp.duration(700).delay(80).springify().damping(18)}
-            style={[
-              /*
-               * PHONE
-               * Full-width bottom sheet.
-               */
-              !isTablet && styles.mainContentPhone,
+            <View
+              style={[
+                styles.aboveSheetWrapper,
 
-              /*
-               * TABLET
-               * Centered constrained panel.
-               */
-              isTablet && styles.mainContentTablet,
+                isTablet && styles.aboveSheetWrapperTablet,
 
-              {
-                width: isTablet ? panelWidth : "100%",
+                isTablet && {
+                  width: panelWidth,
+                },
+              ]}
+            >
+              {aboveSheet}
+            </View>
 
-                backgroundColor: theme.surface,
+            {/* =====================================================
+                AUTH SURFACE
+                ===================================================== */}
+
+            <Animated.View
+              entering={FadeInUp.duration(700).delay(80).springify().damping(18)}
+              style={[
+                /*
+                 * PHONE
+                 * Full-width bottom sheet.
+                 */
+                !isTablet && styles.mainContentPhone,
 
                 /*
-                 * Phone needs the home-indicator
-                 * inset because the surface reaches
-                 * the physical bottom.
-                 *
-                 * Tablet also gets the inset so
-                 * content remains comfortable.
+                 * TABLET
+                 * Centered constrained panel.
                  */
-                paddingBottom: insets.bottom + 20,
-              },
+                isTablet && styles.mainContentTablet,
 
-              isTablet &&
-                !isLandscape && {
-                  paddingTop: 30,
+                {
+                  width: isTablet ? panelWidth : "100%",
+
+                  backgroundColor: theme.surface,
+
+                  /*
+                   * Phone needs the home-indicator
+                   * inset because the surface reaches
+                   * the physical bottom.
+                   *
+                   * Tablet also gets the inset so
+                   * content remains comfortable.
+                   */
+                  paddingBottom: insets.bottom + 20,
                 },
 
-              isTablet &&
-                isLandscape && {
-                  paddingTop: tabletVerticalPadding,
-                  paddingBottom: Math.max(
-                    insets.bottom + 20,
-                    tabletVerticalPadding,
-                  ),
-                },
-            ]}
-          >
-            {children}
-          </Animated.View>
-        </View>
+                isTablet &&
+                  !isLandscape && {
+                    paddingTop: 30,
+                  },
+
+                isTablet &&
+                  isLandscape && {
+                    paddingTop: tabletVerticalPadding,
+                    paddingBottom: Math.max(
+                      insets.bottom + 20,
+                      tabletVerticalPadding,
+                    ),
+                  },
+              ]}
+            >
+              {children}
+            </Animated.View>
+
+            {isTablet && <View style={styles.spacer} />}
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Pressable>
     </SafeAreaView>
   );
@@ -353,30 +464,28 @@ const styles = StyleSheet.create({
      MAIN WRAPPER
      ============================================================= */
 
-  mainWrapper: {
+  flex: {
     flex: 1,
+  },
+
+  /*
+   * Scroll container.
+   *
+   * flexGrow lets the spacer push short content to the bottom (phone) or
+   * centre it (tablet), while still allowing the form to scroll once it is
+   * taller than the visible area (keyboard open, small screen, landscape).
+   */
+  scrollContent: {
+    flexGrow: 1,
     width: "100%",
   },
 
-  /*
-   * PHONE
-   *
-   * Header stays above the bottom sheet.
-   * Auth surface is pushed to the bottom.
-   */
-  mainWrapperPhone: {
-    justifyContent: "flex-end",
+  scrollContentTablet: {
+    alignItems: "center",
   },
 
-  /*
-   * TABLET / IPAD
-   *
-   * Everything is centered instead of being
-   * pushed against the bottom edge.
-   */
-  mainWrapperTablet: {
-    alignItems: "center",
-    justifyContent: "center",
+  spacer: {
+    flex: 1,
   },
 
   /* =============================================================
