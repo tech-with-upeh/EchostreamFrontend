@@ -5,7 +5,7 @@ export interface AuthResponse {
 
 //LIVE
 export interface LiveStatus {
-  status: "stopped" | "started" | "failed" | "running" | string;
+  status: "waiting" | "stopped" | "started" | "failed" | "running" | string;
   username: string | "";
   error: string | null;
 }
@@ -13,6 +13,7 @@ export interface LiveStatus {
 export type LiveSessionPhase =
   | "idle"
   | "starting"
+  | "waiting"
   | "connecting"
   | "live"
   | "stopping"

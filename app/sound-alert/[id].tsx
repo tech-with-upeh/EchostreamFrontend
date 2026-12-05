@@ -2,9 +2,10 @@ import BottomSheet from "@/components/common/bottomSheet";
 import ToggleRow from "@/components/common/ToggleRow";
 import SearchBar from "@/components/voices/SearchBar";
 import { useAppTheme } from "@/hooks/use-theme-color";
-import { updatePreferences } from "@/lib/api";
+import { ApiError, getClonedVoice, updatePreferences } from "@/lib/api";
 import { deriveVoiceInfo } from "@/lib/helpers";
 import type {
+  ClonedVoice,
   EdgeVoice,
   EventAlertConfig,
   FishVoice,
@@ -326,7 +327,41 @@ export default function SoundAlertScreen() {
 
   const user = useUserStore((state) => state.user);
   const isStarter = user?.plan === "starter";
+  const isPro = user?.plan === "pro";
   const premiumLocked = isStarter;
+
+  // Fish ids are only meaningful against the Fish catalogue, and the user's
+  // cloned voice is not part of that catalogue. Fetch it so the selected
+  // voice row can show its name instead of "No voice selected".
+  const [clonedVoice, setClonedVoice] = useState<ClonedVoice | null>(null);
+
+  useEffect(() => {
+    if (!isPro) {
+      setClonedVoice(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    getClonedVoice()
+      .then((items) => {
+        if (!cancelled) setClonedVoice(items[0] ?? null);
+      })
+      .catch((error) => {
+        // 403/404 mean "not available on this plan" / "nothing cloned yet".
+        // This lookup only feeds a label, so never block the screen over it.
+        if (
+          error instanceof ApiError &&
+          (error.status === 403 || error.status === 404)
+        ) {
+          return;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isPro]);
 
   useEffect(() => {
     if (!config || hydrated) return;
@@ -357,6 +392,14 @@ export default function SoundAlertScreen() {
 
   const hasVoiceOverride = !!(voiceOverride || fishVoiceIdOverride);
 
+  // The voice actually used by this alert: the per-alert override when set,
+  // otherwise the account default. Fish ids live in fish_voice_id, not voice.
+  const effectiveFishVoiceId = hasVoiceOverride
+    ? fishVoiceIdOverride
+    : preferences?.tts_provider === "fish"
+      ? (preferences?.fish_voice_id ?? null)
+      : null;
+
   const effectiveVoiceId = hasVoiceOverride
     ? voiceOverride
     : ((preferences?.tts_provider === "fish" ? null : preferences?.voice) ??
@@ -375,12 +418,32 @@ export default function SoundAlertScreen() {
   }, [voices?.edge, effectiveVoiceId]);
 
   const selectedFishVoice = useMemo(() => {
-    if (!fishVoiceIdOverride) return null;
+    if (!effectiveFishVoiceId) return null;
 
-    return voices?.fish?.find((v) => v.id === fishVoiceIdOverride) ?? null;
-  }, [voices?.fish, fishVoiceIdOverride]);
+    return voices?.fish?.find((v) => v.id === effectiveFishVoiceId) ?? null;
+  }, [voices?.fish, effectiveFishVoiceId]);
+
+  // A cloned voice is not in the public Fish catalogue, so it has to be
+  // matched against the user's own cloned voice.
+  const selectedClonedVoice = useMemo(() => {
+    if (!effectiveFishVoiceId || !clonedVoice) return null;
+
+    return clonedVoice.id === effectiveFishVoiceId ? clonedVoice : null;
+  }, [clonedVoice, effectiveFishVoiceId]);
 
   const voiceRowInfo = useMemo(() => {
+    if (selectedClonedVoice) {
+      return {
+        name: selectedClonedVoice.name,
+        gender:
+          selectedClonedVoice.gender &&
+          selectedClonedVoice.gender !== "unknown"
+            ? selectedClonedVoice.gender
+            : "",
+        language: "Cloned voice",
+      };
+    }
+
     if (selectedFishVoice) {
       return {
         name: selectedFishVoice.name,
@@ -415,12 +478,32 @@ export default function SoundAlertScreen() {
       };
     }
 
+    // A Fish id that is not in the catalogue and not the current clone (e.g.
+    // the clone was replaced). Still show something meaningful.
+    if (effectiveFishVoiceId) {
+      return {
+        name: hasVoiceOverride
+          ? "Cloned voice"
+          : preferences?.voice || "Cloned voice",
+        gender: "",
+        language: "Custom voice",
+      };
+    }
+
     return {
       name: "No voice selected",
       gender: "",
       language: "Choose a voice",
     };
-  }, [effectiveVoiceId, selectedEdgeVoice, selectedFishVoice]);
+  }, [
+    effectiveVoiceId,
+    effectiveFishVoiceId,
+    hasVoiceOverride,
+    preferences?.voice,
+    selectedEdgeVoice,
+    selectedFishVoice,
+    selectedClonedVoice,
+  ]);
 
   const openVoicePicker = () => {
     setVoiceSearch("");
@@ -474,6 +557,29 @@ export default function SoundAlertScreen() {
       }),
     );
 
+    // The user's cloned voice is not in the public catalogue, but it is a
+    // valid per-alert choice. List it first so it can be re-selected after
+    // overriding with another voice.
+    const clonedFishVoices: DisplayVoice[] =
+      clonedVoice &&
+      !fishVoices.some((voice) => voice.id === clonedVoice.id)
+        ? [
+            {
+              key: `fish-clone-${clonedVoice.id}`,
+              provider: "fish" as const,
+              id: clonedVoice.id,
+              name: clonedVoice.name,
+              gender:
+                clonedVoice.gender && clonedVoice.gender !== "unknown"
+                  ? clonedVoice.gender
+                  : "",
+              language: "Cloned voice",
+              country: "",
+              locked: false,
+            },
+          ]
+        : [];
+
     const edgeVoices: DisplayVoice[] = (voices?.edge ?? []).map((v) => {
       const info = deriveVoiceInfo(v.short_name);
       return {
@@ -488,14 +594,20 @@ export default function SoundAlertScreen() {
       };
     });
 
-    const combined = [...fishVoices, ...edgeVoices];
+    const combined = [...clonedFishVoices, ...fishVoices, ...edgeVoices];
 
     if (!q) return combined;
 
     return combined.filter((v) =>
       `${v.name} ${v.language} ${v.country}`.toLowerCase().includes(q),
     );
-  }, [voices?.edge, voices?.fish, voiceSearch, premiumLocked]);
+  }, [
+    voices?.edge,
+    voices?.fish,
+    voiceSearch,
+    premiumLocked,
+    clonedVoice,
+  ]);
 
   const selectedSound = useMemo(
     () =>

@@ -1,5 +1,6 @@
 // app/_layout.tsx
 import ErrorOverlay from "@/components/common/ErrorOverlay";
+import ReleaseNotesGate from "@/components/common/ReleaseNotesGate";
 import PushNotifications from "@/components/PushNotifications";
 import NetworkBanner from "@/components/common/NetworkBanner";
 import BiometricGate from "@/components/security/BiometricGate";
@@ -188,6 +189,7 @@ function RootLayout() {
     <BiometricGate>
       <AuthRedirect />
       <PushNotifications />
+      <ReleaseNotesGate />
       <NetworkBanner />
       <Stack>
         <Stack.Screen name="index" options={{ headerShown: false }} />

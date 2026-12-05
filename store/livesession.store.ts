@@ -9,6 +9,7 @@ import {
   playLiveUrl,
   stopLiveAudio,
 } from "@/lib/live-audio";
+import { friendlyLiveError } from "@/lib/live-errors";
 import { isOfflineConfirmed, subscribeNetwork } from "@/lib/network";
 import type {
   LiveFeedEvent,
@@ -25,7 +26,13 @@ const READY_TIMEOUT_MS = 6_000;
 const MAX_EVENTS = 200;
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
-const ACTIVE_STATUSES = new Set(["connecting", "ready", "running", "started"]);
+const ACTIVE_STATUSES = new Set([
+  "waiting",
+  "connecting",
+  "ready",
+  "running",
+  "started",
+]);
 
 type SocketMessage = {
   type?: string;
@@ -98,9 +105,12 @@ function closeMessage(code: number, reason?: string) {
     return "Your session expired. Please sign in again.";
   }
   if (code === 4409) {
-    return reason || "A live audio stream is already connected for this account.";
+    return friendlyLiveError(
+      reason,
+      "A live audio stream is already connected for this account.",
+    );
   }
-  return reason || "The live audio connection closed.";
+  return friendlyLiveError(reason, "The live audio connection closed.");
 }
 
 export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
@@ -160,6 +170,9 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
       restartAttempts = 0;
       set({ phase: "live", username, error: null });
       publishStatus(status, username, null);
+    } else if (status === "waiting") {
+      set({ phase: "waiting", username, error: null });
+      publishStatus(status, username, null);
     } else if (status === "connecting") {
       set({
         phase: get().phase === "starting" ? "starting" : "connecting",
@@ -171,7 +184,10 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
       publishStatus(status, username, error);
     } else if (status === "failed") {
       // The matching `error` frame surfaces the toast; don't report twice.
-      const detail = error || "TikTok session failed.";
+      const detail = friendlyLiveError(
+        error,
+        "The live session failed. End the session and try again.",
+      );
       set({ phase: "error", username, error: detail });
       publishStatus("failed", username, detail);
     } else if (status === "stopped") {
@@ -305,7 +321,10 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
   };
 
   const handleSocketError = (message: SocketMessage) => {
-    const detail = asString(message.detail) ?? "The live stream reported an error.";
+    const detail = friendlyLiveError(
+      message.detail,
+      "The live stream reported an error. End the session and try again.",
+    );
     const id = message.id == null ? null : String(message.id);
 
     if (id) markEventPhase(id, `id:${id}`, message, "error");
@@ -514,9 +533,17 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
           await useLiveStatusStore.getState().fetchLiveStatus(true);
           const status = useLiveStatusStore.getState().status;
           if (status && ACTIVE_STATUSES.has(status.status)) {
+            set({
+              phase:
+                status.status === "waiting"
+                  ? "waiting"
+                  : status.status === "connecting"
+                    ? "connecting"
+                    : "live",
+              error: null,
+            });
             await get().connectSocket();
             restartAttempts = 0;
-            set({ phase: "live", error: null });
             return;
           }
         } catch {
@@ -578,7 +605,14 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
       if (!isRetry) restartAttempts = 0;
 
       const username = asString(result.username) ?? get().username;
-      const nextPhase = result.status === "ready" ? "live" : "connecting";
+      const nextPhase =
+        result.status === "ready" ||
+        result.status === "running" ||
+        result.status === "started"
+          ? "live"
+          : result.status === "waiting"
+            ? "waiting"
+            : "connecting";
       if (nextPhase === "live") restartAttempts = 0;
       set({ username, phase: nextPhase });
       publishStatus(result.status, username, asString(result.error));
@@ -590,8 +624,10 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
         return;
       }
 
-      // `ready` can be followed by a TikTok failure before this continuation
-      // runs; never overwrite a terminal state with "connecting".
+      // The socket may already have reported a newer status (waiting →
+      // connecting → ready) while this continuation was queued. Only clear the
+      // starting flags; never overwrite the fresher phase with the start
+      // response.
       const currentPhase = get().phase;
       if (
         currentPhase === "error" ||
@@ -600,14 +636,17 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
       ) {
         set({ isStarting: false });
       } else {
-        set({ phase: nextPhase, isStarting: false, error: null });
+        set({ isStarting: false, error: null });
       }
     } catch (error) {
       if (generation !== sessionGeneration) return;
 
       // A failed connect may also have queued an auto-restart from onclose.
       clearRestartTimer();
-      const detail = getErrorMessage(error, "Failed to start the live session.");
+      const detail = friendlyLiveError(
+        error,
+        "Failed to start the live session. End the session and try again.",
+      );
       set({
         phase: "error",
         isStarting: false,
@@ -720,6 +759,7 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
         socket &&
         socket.readyState === WebSocket.OPEN &&
         (state.phase === "live" ||
+          state.phase === "waiting" ||
           state.phase === "connecting" ||
           state.phase === "starting")
       ) {
@@ -735,14 +775,19 @@ export const useLiveSessionStore = create<LiveSessionState>((set, get) => {
         const status = useLiveStatusStore.getState().status;
 
         if (status && ACTIVE_STATUSES.has(status.status)) {
+          const nextPhase =
+            status.status === "waiting"
+              ? "waiting"
+              : status.status === "connecting"
+                ? "connecting"
+                : "live";
           set({
-            phase: "connecting",
+            phase: nextPhase,
             username: asString(status.username) ?? state.username,
           });
           await get().connectSocket();
           if (generation !== sessionGeneration) return;
           restartAttempts = 0;
-          set({ phase: "live" });
           return;
         }
       } catch {
@@ -764,7 +809,12 @@ AppState.addEventListener("change", (nextState) => {
   if (nextState !== "active") return;
 
   const state = useLiveSessionStore.getState();
-  if (state.phase !== "live" && state.phase !== "connecting") return;
+  if (
+    state.phase !== "live" &&
+    state.phase !== "waiting" &&
+    state.phase !== "connecting"
+  )
+    return;
 
   startBackgroundKeepAlive();
   void state.ensureSession().catch(() => {
@@ -776,7 +826,12 @@ subscribeNetwork((status) => {
   if (status !== "online") return;
 
   const state = useLiveSessionStore.getState();
-  if (state.phase !== "live" && state.phase !== "connecting") return;
+  if (
+    state.phase !== "live" &&
+    state.phase !== "waiting" &&
+    state.phase !== "connecting"
+  )
+    return;
 
   startBackgroundKeepAlive();
   void state.ensureSession().catch(() => {});

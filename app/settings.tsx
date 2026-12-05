@@ -1,4 +1,5 @@
 import { Skeleton } from "@/components/common/Skeleton";
+import ReleaseNotesModal from "@/components/common/ReleaseNotesModal";
 import ToggleRow from "@/components/common/ToggleRow";
 import LegalMarkdown from "@/components/legal/LegalMarkdown";
 import SettingsRow from "@/components/settings/Settingsrow";
@@ -90,6 +91,7 @@ const MENU_ITEMS: {
   { icon: "shield-checkmark-outline", label: "Account & Security", labelKey: "settings.accountSecurity" },
   { icon: "star-outline", label: "Billing & Subscriptions", labelKey: "settings.billing" },
   { icon: "headset-outline", label: "Support", labelKey: "settings.support" },
+  { icon: "sparkles-outline", label: "What's New", labelKey: "settings.whatsNew" },
   { icon: "lock-closed-outline", label: "Privacy Policy", labelKey: "settings.privacy" },
   { icon: "document-text-outline", label: "Terms of Service", labelKey: "settings.terms" },
   { icon: "globe-outline", label: "Language" },
@@ -107,6 +109,7 @@ type SheetType =
   | "Account & Security"
   | "Billing & Subscriptions"
   | "Support"
+  | "What's New"
   | "Privacy Policy"
   | "Terms of Service"
   | "Language"
@@ -1088,7 +1091,9 @@ export default function SettingsScreen() {
                   ? SUPPORTED_LANGUAGES.find(
                       (language) => language.code === currentLanguage(),
                     )?.label
-                  : undefined
+                  : item.label === "What's New"
+                    ? APP_VERSION
+                    : undefined
               }
               onPress={() => openSheet(item.label as SheetType)}
             />
@@ -1131,7 +1136,7 @@ export default function SettingsScreen() {
           entering={FadeInUp.duration(400).delay(360)}
           style={[styles.version, { color: theme.onSurfaceVariant }]}
         >
-          EchoStreams AI · v{APP_VERSION} · OTA
+          EchoStreams AI · v{APP_VERSION} 
         </Animated.Text>
       </ScrollView>
 
@@ -1827,6 +1832,10 @@ export default function SettingsScreen() {
           />
         ))}
       </BottomSheet>
+      <ReleaseNotesModal
+        visible={activeSheet === "What's New"}
+        onClose={closeSheet}
+      />
     </SafeAreaView>
   );
 }

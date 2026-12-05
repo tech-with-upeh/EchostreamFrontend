@@ -7,6 +7,7 @@ import { useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Linking,
   Modal,
   Pressable,
   ScrollView,
@@ -36,14 +37,27 @@ const KIND_META: Record<
   test: { label: "Test", color: "#A855F7", textColor: "#FFFFFF" },
 };
 
+/** After this long in `connecting`, suggest ending and restarting. */
+const SLOW_CONNECT_MS = 60_000;
+
 function statusCopy(
   phase: ReturnType<typeof useLiveSessionStore.getState>["phase"],
   username: string | null,
+  slowConnect = false,
 ) {
   switch (phase) {
     case "starting":
       return "Starting session…";
+    case "waiting":
+      return username
+        ? `Waiting for @${username} to go live…`
+        : "Waiting for your TikTok live…";
     case "connecting":
+      if (slowConnect) {
+        return username
+          ? `Still connecting to @${username}…`
+          : "Still connecting…";
+      }
       return username ? `Connecting to @${username}…` : "Connecting…";
     case "live":
       return username ? `Live · @${username}` : "Live";
@@ -63,6 +77,7 @@ function statusColor(
     case "live":
       return COMMENT_GREEN;
     case "starting":
+    case "waiting":
     case "connecting":
       return "#F59E0B";
     case "error":
@@ -100,6 +115,7 @@ export default function LiveSessionScreen() {
   // the display awake while the session screen is open.
   useKeepAwake();
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const [slowConnect, setSlowConnect] = useState(false);
 
   const phase = useLiveSessionStore((state) => state.phase);
   const error = useLiveSessionStore((state) => state.error);
@@ -114,6 +130,16 @@ export default function LiveSessionScreen() {
     // start one so the page is always usable.
     void ensureSession().catch(() => {});
   }, [ensureSession]);
+
+  useEffect(() => {
+    if (phase !== "connecting") {
+      setSlowConnect(false);
+      return;
+    }
+
+    const timer = setTimeout(() => setSlowConnect(true), SLOW_CONNECT_MS);
+    return () => clearTimeout(timer);
+  }, [phase]);
 
   useEffect(() => {
     if (!events.length) return;
@@ -157,6 +183,7 @@ export default function LiveSessionScreen() {
   };
 
   const isBusy = phase === "starting" || phase === "connecting";
+  const isWaiting = phase === "waiting";
 
   return (
     <SafeAreaView
@@ -194,7 +221,7 @@ export default function LiveSessionScreen() {
               ]}
             />
             <Text style={[styles.statusText, { color: theme.onSurface }]}>
-              {statusCopy(phase, username)}
+              {statusCopy(phase, username, slowConnect)}
             </Text>
             <Text
               style={[
@@ -244,7 +271,9 @@ export default function LiveSessionScreen() {
                     name={
                       phase === "live"
                         ? "chatbubbles-outline"
-                        : "radio-outline"
+                        : isWaiting
+                          ? "logo-tiktok"
+                          : "radio-outline"
                     }
                     size={28}
                     color={theme.onSurfaceVariant}
@@ -258,11 +287,13 @@ export default function LiveSessionScreen() {
                 >
                   {phase === "live"
                     ? "Waiting for comments…"
-                    : isBusy
-                      ? "Connecting to your live…"
-                      : phase === "error"
-                        ? "The session could not start"
-                        : "No live session running"}
+                    : isWaiting
+                      ? "Waiting for your TikTok live"
+                      : isBusy
+                        ? "Connecting to your live…"
+                        : phase === "error"
+                          ? "The session could not start"
+                          : "No live session running"}
                 </Text>
                 <Text
                   style={[
@@ -272,10 +303,54 @@ export default function LiveSessionScreen() {
                 >
                   {phase === "live"
                     ? "New comments, gifts, likes, and follows will appear here and play through your speakers."
-                    : isBusy
-                      ? "This can take a few seconds while TikTok connects."
-                      : "Go back to the dashboard and tap Start to begin listening."}
+                    : isWaiting
+                      ? "Open TikTok and start your live. EchoStream will connect automatically."
+                      : isBusy
+                        ? "This can take a few seconds while TikTok connects."
+                        : "Go back to the dashboard and tap Start to begin listening."}
                 </Text>
+                {phase === "connecting" && slowConnect ? (
+                  <View style={styles.slowConnectRow}>
+                    <Ionicons
+                      name="time-outline"
+                      size={15}
+                      color="#F59E0B"
+                    />
+                    <Text
+                      style={[styles.slowConnectHint, { color: "#F59E0B" }]}
+                    >
+                      Taking longer than usual. End the session and tap Start
+                      again.
+                    </Text>
+                  </View>
+                ) : null}
+                {isWaiting ? (
+                  <Pressable
+                    onPress={() => {
+                      void Linking.openURL("https://www.tiktok.com/").catch(
+                        () => {},
+                      );
+                    }}
+                    style={[
+                      styles.openTikTok,
+                      { backgroundColor: theme.surfaceVariant },
+                    ]}
+                  >
+                    <Ionicons
+                      name="logo-tiktok"
+                      size={16}
+                      color={theme.onSurface}
+                    />
+                    <Text
+                      style={[
+                        styles.openTikTokText,
+                        { color: theme.onSurface },
+                      ]}
+                    >
+                      Open TikTok
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
             )}
           </ScrollView>
@@ -404,6 +479,30 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     textAlign: "center",
   },
+  slowConnectRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: 4,
+    paddingHorizontal: 8,
+  },
+  slowConnectHint: {
+    flexShrink: 1,
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: "center",
+  },
+  openTikTok: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    marginTop: 8,
+  },
+  openTikTokText: { fontSize: 13, fontWeight: "700" },
   eventRow: {
     flexDirection: "row",
     alignItems: "center",

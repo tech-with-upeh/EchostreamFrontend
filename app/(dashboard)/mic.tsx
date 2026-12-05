@@ -50,11 +50,26 @@ const toAllowedArray = (u: AllowedUsersState): AllowedUserType[] => {
 // Placeholder the backend swaps for the comment text. Change if yours differs.
 const DEFAULT_COMMENT_TEMPLATE = "{user} said {comment}";
 
-const parseWords = (s: string) =>
-  s
-    .split(",")
-    .map((w) => w.trim())
-    .filter(Boolean);
+const parseWords = (s: string) => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of s.split(/[\n,]+/)) {
+    const value = raw.trim().replace(/\s+/g, " ").slice(0, 200);
+    if (!value) continue;
+
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    out.push(value);
+
+    // Keep the backend and the UI in lockstep.
+    if (out.length >= 100) break;
+  }
+
+  return out;
+};
 
 export default function MicScreen() {
   const { theme } = useAppTheme();
@@ -218,8 +233,10 @@ export default function MicScreen() {
     setMinAccountAgeDays(preferences.minimum_account_age_days ?? 0);
 
     const words = preferences.blocked_words ?? [];
-    setBlockedWordsEnabled(words.length > 0);
-    setBlockedWords(words.join(", "));
+    // The list is the same switch as Filter Profanity: the backend only
+    // applies custom words while the filter is on.
+    setBlockedWordsEnabled(preferences.filter_profanity ?? false);
+    setBlockedWords(words.join("\n"));
 
     setSpamProtection(preferences.spam_protection_enabled ?? true);
     setCooldown(preferences.spam_cooldown_seconds ?? 5);
@@ -337,7 +354,10 @@ export default function MicScreen() {
 
   const onBlockedEnabled = (v: boolean) => {
     setBlockedWordsEnabled(v);
-    queueSave({ blocked_words: v ? parseWords(blockedWords) : [] }, 300);
+    // Keep this in lockstep with the Chat TTS "Filter Profanity" toggle.
+    // Turning it off leaves the saved words in place; they are simply not
+    // applied until the filter is switched back on.
+    queueSave({ filter_profanity: v }, 300);
   };
 
   const onBlockedWords = (s: string) => {
@@ -753,7 +773,13 @@ export default function MicScreen() {
             subtitle={t("mic.blockedWordsBody")}
             value={blockedWordsEnabled}
             onValueChange={onBlockedEnabled}
+            isPremium={!isPro}
           />
+          <Text
+            style={[styles.hintText, { color: theme.onSurfaceVariant }]}
+          >
+            {t("mic.blockedWordsHint")}
+          </Text>
           {blockedWordsEnabled && (
             <>
               <TextInput
@@ -761,14 +787,17 @@ export default function MicScreen() {
                 onChangeText={onBlockedWords}
                 placeholder={t("mic.blockedWordsPlaceholder")}
                 placeholderTextColor={theme.onSurfaceVariant}
+                multiline
+                textAlignVertical="top"
+                maxLength={20000}
                 autoCapitalize="none"
+                autoCorrect={false}
                 style={[
-                  styles.prefixInput,
+                  styles.blockedWordsInput,
                   {
                     color: theme.onSurface,
                     borderColor: theme.outline,
                     backgroundColor: theme.surface,
-                    marginTop: 4,
                   },
                 ]}
               />
@@ -778,7 +807,7 @@ export default function MicScreen() {
                   { color: theme.onSurfaceVariant },
                 ]}
               >
-                {t("mic.blockedWordsHint")}
+                {t("mic.blockedWordsFormatHint")}
               </Text>
             </>
           )}
@@ -949,6 +978,18 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 13,
     marginTop: 12,
+    marginBottom: 8,
+  },
+  blockedWordsInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 10,
+    fontSize: 13,
+    minHeight: 120,
+    maxHeight: 180,
+    marginTop: 8,
     marginBottom: 8,
   },
   prefixPreview: {

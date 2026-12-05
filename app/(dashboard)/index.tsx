@@ -159,6 +159,7 @@ export default function HomeScreen() {
   const stopBusy = livePhase === "stopping";
   const isSessionActive =
     livePhase === "live" ||
+    livePhase === "waiting" ||
     livePhase === "connecting" ||
     livePhase === "starting";
   const toggleFavorite = (id: string) =>
@@ -243,7 +244,7 @@ export default function HomeScreen() {
         const status = useLiveStatusStore.getState().status;
         const active =
           !!status &&
-          ["connecting", "ready", "running", "started"].includes(
+          ["waiting", "connecting", "ready", "running", "started"].includes(
             status.status,
           );
         const session = useLiveSessionStore.getState();
@@ -251,13 +252,21 @@ export default function HomeScreen() {
         if (
           active &&
           session.phase !== "live" &&
+          session.phase !== "waiting" &&
           session.phase !== "connecting" &&
           !session.isStarting
         ) {
           try {
             await connectLiveSocket();
             if (!cancelled) {
-              useLiveSessionStore.setState({ phase: "live" });
+              useLiveSessionStore.setState({
+                phase:
+                  status?.status === "waiting"
+                    ? "waiting"
+                    : status?.status === "connecting"
+                      ? "connecting"
+                      : "live",
+              });
             }
           } catch {
             // The store surfaces the connection failure.
@@ -266,7 +275,9 @@ export default function HomeScreen() {
           !active &&
           !session.isStarting &&
           !session.isStopping &&
-          (session.phase === "live" || session.phase === "connecting")
+          (session.phase === "live" ||
+            session.phase === "waiting" ||
+            session.phase === "connecting")
         ) {
           useLiveSessionStore.setState({
             phase: "idle",
@@ -305,7 +316,11 @@ export default function HomeScreen() {
     const session = useLiveSessionStore.getState();
     if (session.isStarting || session.isStopping) return;
 
-    if (livePhase === "live" || livePhase === "connecting") {
+    if (
+      livePhase === "live" ||
+      livePhase === "waiting" ||
+      livePhase === "connecting"
+    ) {
       await stopLiveSession();
       return;
     }
@@ -639,9 +654,11 @@ export default function HomeScreen() {
                 ? t("dashboard.startingSession")
                 : stopBusy
                   ? t("dashboard.stopping")
-                  : isSessionActive
-                    ? t("dashboard.listening")
-                    : liveSessionError ?? t("dashboard.tapToStart")}
+                  : livePhase === "waiting"
+                    ? t("dashboard.waitingTikTok")
+                    : isSessionActive
+                      ? t("dashboard.listening")
+                      : liveSessionError ?? t("dashboard.tapToStart")}
             </Text>
             <Text
               style={[
