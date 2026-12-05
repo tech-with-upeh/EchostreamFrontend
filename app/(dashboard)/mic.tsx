@@ -35,17 +35,15 @@ const FALLBACK_EDGE_VOICE = "en-US-JennyNeural";
 
 type AllowedUsersState = {
   allUsers: boolean;
-  subscribers: boolean;
+  followers: boolean;
   moderators: boolean;
-  teamMembers: boolean;
 };
 
 const toAllowedArray = (u: AllowedUsersState): AllowedUserType[] => {
   if (u.allUsers) return ["all"];
   const out: AllowedUserType[] = [];
-  if (u.subscribers) out.push("subscriber");
+  if (u.followers) out.push("follower");
   if (u.moderators) out.push("moderator");
-  if (u.teamMembers) out.push("moderator_and_up");
   return out;
 };
 
@@ -78,10 +76,9 @@ export default function MicScreen() {
   );
 
   const [allowedUsers, setAllowedUsers] = useState<AllowedUsersState>({
-    allUsers: false,
-    subscribers: true,
+    allUsers: true,
+    followers: true,
     moderators: true,
-    teamMembers: true,
   });
   const [minAccountAgeDays, setMinAccountAgeDays] = useState(0);
   const [blockedWordsEnabled, setBlockedWordsEnabled] = useState(false);
@@ -207,13 +204,15 @@ export default function MicScreen() {
   useEffect(() => {
     if (!preferences) return;
 
-    const types = preferences.allowed_user_types ?? [];
+    // Older builds may still send the legacy role names, so compare as strings.
+    const types = (preferences.allowed_user_types ?? []) as string[];
 
     setAllowedUsers({
       allUsers: types.includes("all"),
-      subscribers: types.includes("subscriber"),
-      moderators: types.includes("moderator"),
-      teamMembers: types.includes("moderator_and_up"),
+      // Older builds stored "subscriber" for this slot.
+      followers: types.includes("follower") || types.includes("subscriber"),
+      moderators:
+        types.includes("moderator") || types.includes("moderator_and_up"),
     });
 
     setMinAccountAgeDays(preferences.minimum_account_age_days ?? 0);
@@ -707,9 +706,9 @@ export default function MicScreen() {
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
           <ToggleRow
-            label={t("mic.subscribers")}
-            value={allowedUsers.subscribers}
-            onValueChange={() => toggleAllowedUser("subscribers")}
+            label={t("mic.followers")}
+            value={allowedUsers.followers}
+            onValueChange={() => toggleAllowedUser("followers")}
             disabled={allowedUsers.allUsers}
           />
           <View style={[styles.divider, { backgroundColor: theme.outline }]} />
@@ -717,13 +716,6 @@ export default function MicScreen() {
             label={t("mic.moderators")}
             value={allowedUsers.moderators}
             onValueChange={() => toggleAllowedUser("moderators")}
-            disabled={allowedUsers.allUsers}
-          />
-          <View style={[styles.divider, { backgroundColor: theme.outline }]} />
-          <ToggleRow
-            label={t("mic.teamMembers")}
-            value={allowedUsers.teamMembers}
-            onValueChange={() => toggleAllowedUser("teamMembers")}
             disabled={allowedUsers.allUsers}
           />
         </Animated.View>
@@ -763,37 +755,33 @@ export default function MicScreen() {
             onValueChange={onBlockedEnabled}
           />
           {blockedWordsEnabled && (
-            <TextInput
-              value={blockedWords}
-              onChangeText={onBlockedWords}
-              placeholder={t("mic.blockedWordsPlaceholder")}
-              placeholderTextColor={theme.onSurfaceVariant}
-              autoCapitalize="none"
-              style={[
-                styles.prefixInput,
-                {
-                  color: theme.onSurface,
-                  borderColor: theme.outline,
-                  backgroundColor: theme.surface,
-                  marginTop: 4,
-                },
-              ]}
-            />
+            <>
+              <TextInput
+                value={blockedWords}
+                onChangeText={onBlockedWords}
+                placeholder={t("mic.blockedWordsPlaceholder")}
+                placeholderTextColor={theme.onSurfaceVariant}
+                autoCapitalize="none"
+                style={[
+                  styles.prefixInput,
+                  {
+                    color: theme.onSurface,
+                    borderColor: theme.outline,
+                    backgroundColor: theme.surface,
+                    marginTop: 4,
+                  },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.hintText,
+                  { color: theme.onSurfaceVariant },
+                ]}
+              >
+                {t("mic.blockedWordsHint")}
+              </Text>
+            </>
           )}
-          <View style={[styles.divider, { backgroundColor: theme.outline }]} />
-          <Pressable
-            onPress={() => router.push("/muted-users" as any)}
-            style={styles.manageRow}
-          >
-            <Text style={[styles.manageRowText, { color: theme.onSurface }]}>
-              {t("mic.manageMuted")}
-            </Text>
-            <Ionicons
-              name="chevron-forward"
-              size={16}
-              color={theme.onSurfaceVariant}
-            />
-          </Pressable>
         </Animated.View>
 
         {/* Spam protection */}
@@ -945,13 +933,11 @@ const styles = StyleSheet.create({
   },
   recordButtonText: { fontSize: 13, fontWeight: "700" },
   premiumBannerWrapper: {},
-  manageRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: 4,
+  hintText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginTop: 6,
   },
-  manageRowText: { fontSize: 13.5, fontWeight: "600" },
   divider: {
     height: StyleSheet.hairlineWidth,
     marginVertical: 4,

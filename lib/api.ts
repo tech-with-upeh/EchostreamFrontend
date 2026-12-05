@@ -724,7 +724,7 @@ export function generateTTS(payload: TTSRequest): Promise<ArrayBuffer> {
  * `/v1/tts` is for real generations only.
  */
 export function previewTTS(
-  payload: Pick<TTSRequest, "text" | "voice" | "provider">,
+  payload: Pick<TTSRequest, "text" | "voice" | "provider" | "speed">,
 ) {
   return request<ArrayBuffer>(
     "/v1/tts/preview",

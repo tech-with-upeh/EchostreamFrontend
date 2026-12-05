@@ -12,7 +12,12 @@ interface VoicePreviewState {
   playPreview: (
     voiceId: string,
     provider: "edge" | "fish",
-    options?: { text?: string; variant?: string },
+    options?: {
+      text?: string;
+      variant?: string;
+      speed?: number;
+      volume?: number;
+    },
   ) => Promise<void>;
   stopPreview: () => void;
   cleanup: () => void;
@@ -98,6 +103,7 @@ export const useVoicePreviewStore = create<VoicePreviewState>((set, get) => {
           provider === "fish" ? "fish" : "edge",
           options?.text,
           options?.variant,
+          options?.speed,
         );
       } catch (error) {
         // Only clear loading state if we're still the active request.
@@ -122,6 +128,16 @@ export const useVoicePreviewStore = create<VoicePreviewState>((set, get) => {
 
       try {
         const player = createAudioPlayer(audioPath);
+
+        // Previews follow the saved volume slider; the phone scales its own
+        // player because the server only emits a level for live TTS.
+        if (typeof options?.volume === "number") {
+          try {
+            player.volume = Math.max(0, Math.min(1, options.volume));
+          } catch {
+            // Player may not expose volume yet on this platform.
+          }
+        }
 
         set({
           player,

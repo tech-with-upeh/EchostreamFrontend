@@ -82,6 +82,7 @@ function asKind(value: unknown): LiveFeedKind {
   return value === "gift" ||
     value === "like" ||
     value === "follow" ||
+    value === "join" ||
     value === "test"
     ? value
     : "comment";

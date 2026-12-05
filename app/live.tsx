@@ -21,6 +21,7 @@ const COMMENT_GREEN = "#22C55E";
 const GIFT_RED = "#EF4444";
 const LIKE_BLUE = "#3B82F6";
 const FOLLOW_CYAN = "#06B6D4";
+const JOIN_AMBER = "#F59E0B";
 const ERROR_RED = "#EF4444";
 
 const KIND_META: Record<
@@ -31,6 +32,7 @@ const KIND_META: Record<
   gift: { label: "Gift", color: GIFT_RED, textColor: "#FFFFFF" },
   like: { label: "Like", color: LIKE_BLUE, textColor: "#FFFFFF" },
   follow: { label: "Follow", color: FOLLOW_CYAN, textColor: "#0F172A" },
+  join: { label: "Join", color: JOIN_AMBER, textColor: "#0F172A" },
   test: { label: "Test", color: "#A855F7", textColor: "#FFFFFF" },
 };
 
@@ -84,6 +86,8 @@ function eventText(event: LiveFeedEvent) {
       return `${user} sent ${event.count > 1 ? `${event.count} ` : ""}likes`;
     case "follow":
       return `${user} followed`;
+    case "join":
+      return `${user} joined`;
     default:
       return event.text || "Test event";
   }

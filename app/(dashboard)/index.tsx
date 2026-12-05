@@ -324,7 +324,10 @@ export default function HomeScreen() {
       return;
     }
 
-    playPreview(id, provider).catch((error) =>
+    playPreview(id, provider, {
+      speed: (preferences?.speed ?? 100) / 100,
+      volume: (preferences?.volume ?? 100) / 100,
+    }).catch((error) =>
       reportError(
         error,
         "Unable to play this voice preview.",
@@ -740,7 +743,7 @@ export default function HomeScreen() {
                 />
               }
               title={t("dashboard.preferences")}
-              subtitle={`${t("dashboard.speedLabel")} ${preferences?.speed} · ${preferences?.pitch} · ${deriveVoiceInfo(preferences?.voice || "").language}`}
+              subtitle={`${t("dashboard.speedLabel")} ${preferences?.speed ?? 100}% · ${deriveVoiceInfo(preferences?.voice || "").language}`}
               actionLabel={t("dashboard.edit")}
               onPress={() => router.push("/(dashboard)/tts")}
               theme={theme}

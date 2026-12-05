@@ -23,6 +23,7 @@ export type LiveFeedKind =
   | "gift"
   | "like"
   | "follow"
+  | "join"
   | "test";
 
 export interface LiveFeedEvent {
@@ -46,11 +47,7 @@ export type TtsProvider = "edge" | "fish" | string;
 
 export type AlertType = "tts" | "sound" | "custom_audio" | string;
 
-export type AllowedUserType =
-  | "all"
-  | "subscriber"
-  | "moderator"
-  | "moderator_and_up";
+export type AllowedUserType = "all" | "follower" | "moderator";
 
 export interface EventAlertConfig {
   enabled: boolean;
@@ -68,7 +65,7 @@ export interface EventAlertConfig {
   pitch: string | null;
 
   id: string;
-  event_type: "follow" | "like" | "gift";
+  event_type: "follow" | "like" | "gift" | "join";
   gift_id: string | null;
 }
 
@@ -76,6 +73,7 @@ export interface PreferenceEvents {
   gift?: EventAlertConfig;
   like?: EventAlertConfig;
   follow?: EventAlertConfig;
+  join?: EventAlertConfig;
   [eventKey: string]: EventAlertConfig | undefined;
 }
 
@@ -91,6 +89,7 @@ export interface Preferences {
   emoji_to_words?: boolean;
   filter_profanity?: boolean;
   require_command_prefix?: boolean;
+  command_prefix?: string;
   max_message_length?: number;
   comment_speech_enabled?: boolean;
   comment_speech_template?: string;

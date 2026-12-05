@@ -42,9 +42,9 @@ const { width, height } = Dimensions.get("window");
 const BAR_COUNT = 40;
 
 const SCRIPTS = [
-  "The quick brown fox jumps over the lazy dog, while the morning sun rises slowly over the quiet hills.",
-  "Every voice has its own rhythm, its own color, its own way of telling a story to the world.",
-  "She walked along the shoreline, counting waves and wondering what tomorrow might bring her way.",
+  "Every voice carries its own rhythm and color, shaped by where we come from and the people we speak to. When I read a story out loud, I try to give each sentence a little room to breathe, so the words feel natural instead of rushed. That is what makes a recording pleasant to listen to.",
+  "On Saturday afternoons I often visit the market near the river, where vendors sell fresh fruit, bright flowers, and warm bread. I like hearing the friendly voices bargaining and laughing together. It reminds me that a city is really just a collection of stories, told out loud by the people who live there.",
+  "I like to start my mornings with a warm cup of tea and a quiet walk around the neighborhood. The streets are usually empty at that hour, and the air feels fresh and cool against my face. It gives me a chance to think clearly before the day begins and the noise of the city slowly returns.",
 ];
 
 const MIN_DURATION_MS = 6_000;
@@ -708,7 +708,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 24,
-    gap: 32,
+    gap: 24,
   },
 
   scriptWrap: {
@@ -716,10 +716,10 @@ const styles = StyleSheet.create({
   },
 
   scriptText: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: "600",
     textAlign: "center",
-    lineHeight: 28,
+    lineHeight: 24,
   },
 
   prompt: {

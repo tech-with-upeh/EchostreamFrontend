@@ -26,11 +26,6 @@ function getCachePath(
   return `${CACHE_DIR}${voiceId}-${provider}-${variant}.mp3`;
 }
 
-async function fileExists(path: string) {
-  const info = await FileSystem.getInfoAsync(path);
-  return info.exists;
-}
-
 async function arrayBufferToBase64(buffer: ArrayBuffer): Promise<string> {
   const bytes = new Uint8Array(buffer);
 
@@ -52,19 +47,21 @@ async function downloadAndCachePreview(
   provider: "edge" | "fish" = "edge",
   text = PREVIEW_TEXT,
   variant = "preview",
+  speed = 1,
 ): Promise<string> {
   await ensureCacheDirectory();
 
   const cachePath = getCachePath(voiceId, provider, variant);
 
-  if (await fileExists(cachePath)) {
-    return cachePath;
-  }
+  // Always start from a clean file: the same voice at a different speed is a
+  // different recording, and a stale preview would play the old setting.
+  await FileSystem.deleteAsync(cachePath, { idempotent: true });
 
   const audio = await previewTTS({
     text,
     voice: voiceId,
     provider,
+    speed,
   });
 
   const base64 = await arrayBufferToBase64(audio);
@@ -77,7 +74,11 @@ async function downloadAndCachePreview(
 }
 
 /**
- * Resolve a cached mp3 for a voice, synthesising it on first use.
+ * Resolve an mp3 for a voice, synthesising it on every call.
+ *
+ * Previews are deliberately not reused: speed and volume are editable right up
+ * to the tap, and a cached file would play the previous settings. Regenerating
+ * makes each tap reflect the current controls.
  *
  * ``text`` lets the onboarding "test alert" speak a real alert line instead of
  * the marketing sentence; the cache key includes the variant so the two never
@@ -88,23 +89,23 @@ export async function getVoicePreview(
   provider: "edge" | "fish" = "edge",
   text = PREVIEW_TEXT,
   variant = "preview",
+  speed = 1,
 ): Promise<string> {
-  const cachePath = getCachePath(voiceId, provider, variant);
-
-  // Already cached.
-  if (await fileExists(cachePath)) {
-    return cachePath;
-  }
-
-  // Already being downloaded.
-  const key = `${voiceId}-${provider}-${variant}`;
+  // Already being downloaded for this exact voice/speed/variant.
+  const key = `${voiceId}-${provider}-${variant}-${speed.toFixed(2)}`;
   const existingRequest = inFlightRequests.get(key);
 
   if (existingRequest) {
     return existingRequest;
   }
 
-  const request = downloadAndCachePreview(voiceId, provider, text, variant);
+  const request = downloadAndCachePreview(
+    voiceId,
+    provider,
+    text,
+    variant,
+    speed,
+  );
 
   inFlightRequests.set(key, request);
 

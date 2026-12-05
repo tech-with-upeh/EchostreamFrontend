@@ -35,7 +35,7 @@ import {
 
 const GIFT_KEY_PREFIX = "gift-";
 
-const BASE_ALERT_ORDER = ["like", "follow", "gift"] as const;
+const BASE_ALERT_ORDER = ["like", "follow", "join", "gift"] as const;
 
 type BaseAlertKey = (typeof BASE_ALERT_ORDER)[number];
 
@@ -50,6 +50,10 @@ const BASE_ALERT_DISPLAY: Record<
   follow: {
     emoji: "➕",
     label: "New Followers",
+  },
+  join: {
+    emoji: "👋",
+    label: "New Joiners",
   },
   gift: {
     emoji: "🎁",
@@ -96,7 +100,7 @@ function createDefaultAlertConfig(
     gift_id,
     enabled: false,
     alert_type: "tts",
-    tts_template: "",
+    tts_template: key === "join" ? "Welcome {{user}} to the live" : "",
     tts_provider: "edge",
     voice: null,
     fish_voice_id: null,

@@ -27,6 +27,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 
@@ -52,32 +53,7 @@ const speedToApi = (v: number) => clamp(Math.round(v * 100), 0, 200);
 const volumeFromApi = (n: number) => clamp(n / 100, 0, 1);
 const speedFromApi = (n: number) => clamp(n / 100, 0.5, 2);
 
-/*
- * Pitch is stored on the backend as a signed whole-number Hz string,
- * e.g. "+5Hz" or "+0Hz". The slider itself works with a plain number.
- */
-const PITCH_MIN = -100;
-const PITCH_MAX = 100;
-
-const formatPitchHz = (n: number) => (n >= 0 ? "+" : "") + Math.round(n) + "Hz";
-
-const pitchFromApi = (value: unknown): number => {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return clamp(Math.round(value), PITCH_MIN, PITCH_MAX);
-  }
-
-  if (typeof value === "string") {
-    const match = value.match(/-?\d+/);
-
-    if (match) {
-      return clamp(Math.round(Number(match[0])), PITCH_MIN, PITCH_MAX);
-    }
-  }
-
-  return 0;
-};
-
-type AllowedUserType = "all" | "subscriber" | "moderator" | "moderator_and_up";
+type AllowedUserType = "all" | "follower" | "moderator";
 
 const ALLOWED_USER_OPTIONS: {
   key: AllowedUserType;
@@ -90,8 +66,8 @@ const ALLOWED_USER_OPTIONS: {
     premium: false,
   },
   {
-    key: "subscriber",
-    labelKey: "ttsChat.subscribers",
+    key: "follower",
+    labelKey: "ttsChat.followers",
     premium: true,
   },
   {
@@ -99,12 +75,26 @@ const ALLOWED_USER_OPTIONS: {
     labelKey: "ttsChat.moderators",
     premium: true,
   },
-  {
-    key: "moderator_and_up",
-    labelKey: "ttsChat.moderatorsUp",
-    premium: true,
-  },
 ];
+
+/** Older builds stored `"subscriber"`; treat it as the followers slot. */
+const normaliseAllowedUsers = (values: string[]): AllowedUserType[] => {
+  // "moderator_and_up" was removed and always meant moderators.
+  const hadLegacyModerator = values.includes("moderator_and_up");
+
+  const cleaned = values
+    .map((value) => (value === "subscriber" ? "follower" : value))
+    .filter(
+      (value): value is AllowedUserType =>
+        value === "all" || value === "follower" || value === "moderator",
+    );
+
+  if (hadLegacyModerator && !cleaned.includes("moderator")) {
+    cleaned.push("moderator");
+  }
+
+  return cleaned.length ? cleaned : ["all"];
+};
 
 export default function TtsChatTab() {
   const { theme } = useAppTheme();
@@ -137,13 +127,13 @@ export default function TtsChatTab() {
    */
   const [volume, setVolume] = useState(0.7);
   const [speed, setSpeed] = useState(1);
-  const [pitch, setPitch] = useState(0);
 
   const [allowedUsers, setAllowedUsers] = useState<AllowedUserType[]>(["all"]);
 
   const [convertEmojis, setConvertEmojis] = useState(false);
   const [filterProfanity, setFilterProfanity] = useState(false);
   const [requireCommand, setRequireCommand] = useState(false);
+  const [commandPrefix, setCommandPrefix] = useState("!");
   const [maxMessageLength, setMaxMessageLength] = useState(200);
 
   const isStarter = user?.plan === "starter";
@@ -272,11 +262,10 @@ export default function TtsChatTab() {
         : 1,
     );
 
-    setPitch(pitchFromApi(preferences.pitch));
-
     setConvertEmojis(Boolean(preferences.emoji_to_words));
     setFilterProfanity(Boolean(preferences.filter_profanity));
     setRequireCommand(Boolean(preferences.require_command_prefix));
+    setCommandPrefix(preferences.command_prefix || "!");
 
     setMaxMessageLength(
       typeof preferences.max_message_length === "number"
@@ -285,7 +274,7 @@ export default function TtsChatTab() {
     );
 
     if (preferences.allowed_user_types?.length) {
-      setAllowedUsers(preferences.allowed_user_types);
+      setAllowedUsers(normaliseAllowedUsers(preferences.allowed_user_types));
     } else {
       setAllowedUsers(["all"]);
     }
@@ -389,9 +378,12 @@ export default function TtsChatTab() {
     }
 
     try {
-      await playPreview(selectedVoiceId, isFish ? "fish" : "edge");
+      await playPreview(selectedVoiceId, isFish ? "fish" : "edge", {
+        speed,
+        volume,
+      });
     } catch (error) {
-      reportError("Failed to play voice preview: " + error);
+      reportError(error, "Failed to play voice preview.");
     }
   };
 
@@ -414,12 +406,6 @@ export default function TtsChatTab() {
     queueSave({ speed: speedToApi(v) }, SLIDER_SAVE_DELAY);
   };
 
-  const handlePitchChange = (value: number) => {
-    const v = clamp(Math.round(value), PITCH_MIN, PITCH_MAX);
-    setPitch(v);
-    queueSave({ pitch: formatPitchHz(v) }, STEPPER_SAVE_DELAY);
-  };
-
   const updateTogglePreference = (
     key: "emoji_to_words" | "filter_profanity" | "require_command_prefix",
     value: boolean,
@@ -434,6 +420,31 @@ export default function TtsChatTab() {
     if (key === "require_command_prefix") setRequireCommand(value);
 
     queueSave({ [key]: Boolean(value) });
+  };
+
+  const handleCommandPrefixChange = (value: string) => {
+    if (filtersLocked) return;
+
+    const cleaned = value.replace(/\s+/g, "").slice(0, 8);
+    setCommandPrefix(cleaned);
+
+    if (cleaned) {
+      queueSave({ command_prefix: cleaned }, SLIDER_SAVE_DELAY);
+    }
+  };
+
+  const commitCommandPrefix = () => {
+    if (filtersLocked) return;
+
+    const value = commandPrefix.trim();
+
+    if (!value) {
+      // An empty prefix is not valid; fall back to the default.
+      setCommandPrefix("!");
+      queueSave({ command_prefix: "!" });
+    } else {
+      queueSave({ command_prefix: value });
+    }
   };
 
   const handleMaxMessageLength = (value: number) => {
@@ -612,16 +623,6 @@ export default function TtsChatTab() {
           disabled={preferencesLoading}
         />
 
-        <Stepper
-          label={t("ttsChat.pitch")}
-          value={pitch}
-          onChange={handlePitchChange}
-          min={PITCH_MIN}
-          max={PITCH_MAX}
-          step={1}
-          unit="Hz"
-        />
-
         <View
           style={[
             styles.divider,
@@ -752,6 +753,27 @@ export default function TtsChatTab() {
           disabled={filtersLocked}
         />
 
+        {filterProfanity && (
+          <Pressable
+            onPress={() => router.push("/(dashboard)/mic")}
+            style={styles.inlineLinkRow}
+          >
+            <Ionicons
+              name="list-outline"
+              size={15}
+              color={theme.primary}
+            />
+            <Text style={[styles.inlineLinkText, { color: theme.primary }]}>
+              {t("ttsChat.editBlockedWords")}
+            </Text>
+            <Ionicons
+              name="chevron-forward"
+              size={14}
+              color={theme.primary}
+            />
+          </Pressable>
+        )}
+
         <View
           style={[
             styles.rowDivider,
@@ -778,6 +800,34 @@ export default function TtsChatTab() {
           isPremium={filtersLocked}
           disabled={filtersLocked}
         />
+
+        {requireCommand && (
+          <View style={styles.prefixRow}>
+            <Text
+              style={[styles.prefixLabel, { color: theme.onSurfaceVariant }]}
+            >
+              {t("ttsChat.prefixLabel")}
+            </Text>
+            <TextInput
+              value={commandPrefix}
+              onChangeText={handleCommandPrefixChange}
+              onBlur={commitCommandPrefix}
+              maxLength={8}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              placeholder="!"
+              placeholderTextColor={theme.onSurfaceVariant}
+              style={[
+                styles.prefixInput,
+                {
+                  color: theme.onSurface,
+                  backgroundColor: theme.background,
+                },
+              ]}
+            />
+          </View>
+        )}
 
         <View
           style={[
@@ -1074,6 +1124,44 @@ const styles = StyleSheet.create({
 
   rowDivider: {
     height: StyleSheet.hairlineWidth,
+  },
+
+  inlineLinkRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 10,
+    paddingLeft: 28,
+  },
+
+  inlineLinkText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+
+  prefixRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    paddingVertical: 10,
+    paddingLeft: 28,
+  },
+
+  prefixLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+
+  prefixInput: {
+    minWidth: 96,
+    textAlign: "center",
+    fontSize: 15,
+    fontWeight: "700",
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
   },
 
   loadingText: {

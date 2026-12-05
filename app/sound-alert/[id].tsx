@@ -44,7 +44,7 @@ const { width, height } = Dimensions.get("window");
 type AudioMode = "tts" | "system" | "custom";
 
 const GIFT_KEY_PREFIX = "gift-";
-const BASE_ALERT_KEYS = ["like", "follow", "gift"] as const;
+const BASE_ALERT_KEYS = ["like", "follow", "join", "gift"] as const;
 
 function isBaseAlertKey(key: string): key is (typeof BASE_ALERT_KEYS)[number] {
   return (BASE_ALERT_KEYS as readonly string[]).includes(key);
@@ -60,7 +60,7 @@ function giftIdFromKey(key: string) {
 
 function createDefaultAlertConfig(key: string): EventAlertConfig {
   const event_type = isBaseAlertKey(key)
-    ? (key as "like" | "follow" | "gift")
+    ? (key as "like" | "follow" | "join" | "gift")
     : "gift";
 
   const gift_id = isGiftKey(key) ? giftIdFromKey(key) : null;
@@ -69,9 +69,10 @@ function createDefaultAlertConfig(key: string): EventAlertConfig {
     id: key,
     event_type,
     gift_id,
-    enabled: true,
+    // Joins are the highest-volume event; they stay off until switched on.
+    enabled: key !== "join",
     alert_type: "tts",
-    tts_template: "",
+    tts_template: key === "join" ? "Welcome {{user}} to the live" : "",
     tts_provider: "edge",
     voice: null,
     fish_voice_id: null,
@@ -244,6 +245,15 @@ export default function SoundAlertScreen() {
       };
     }
 
+    if (key === "join") {
+      return {
+        emoji: "👋",
+        name: "New Joiners",
+        meta: "Chat event",
+        imageUrl: undefined as string | undefined,
+      };
+    }
+
     if (key === "gift") {
       return {
         emoji: "🎁",
@@ -285,8 +295,10 @@ export default function SoundAlertScreen() {
   const deletable = giftKey;
 
   const [mode, setMode] = useState<AudioMode>("tts");
-  const [enabled, setEnabled] = useState(true);
-  const [ttsTemplate, setTtsTemplate] = useState("");
+  const [enabled, setEnabled] = useState(key !== "join");
+  const [ttsTemplate, setTtsTemplate] = useState(
+    key === "join" ? "Welcome {{user}} to the live" : "",
+  );
 
   const [voiceOverride, setVoiceOverride] = useState<string | null>(null);
   const [fishVoiceIdOverride, setFishVoiceIdOverride] = useState<string | null>(

@@ -288,6 +288,7 @@ export default function VoiceSelectScreen() {
   const canUseFish = user?.plan === "essential" || user?.plan === "pro";
 
   const setPreferences = usePreferencesStore((state) => state.setPreferences);
+  const preferences = usePreferencesStore((state) => state.preferences);
 
   const { playingVoiceId, loadingVoiceId, playPreview, stopPreview } =
     useVoicePreviewStore();
@@ -386,7 +387,10 @@ export default function VoiceSelectScreen() {
       return;
     }
 
-    playPreview(dv.playId, dv.provider).catch((error) =>
+    playPreview(dv.playId, dv.provider, {
+      speed: (preferences?.speed ?? 100) / 100,
+      volume: (preferences?.volume ?? 100) / 100,
+    }).catch((error) =>
       reportError(
         error,
         "Unable to play this voice preview.",
